@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "imapflow": "^1.0.181",
-    "node-cron": "^3.0.3",
+    "node-cron": "^4.6.0",
     "openai": "^4.86.2",
     "playwright": "^1.51.0",
     "zod": "^3.24.2"
@@ -27,6 +27,6 @@
     "@types/node-cron": "3.0.11",
     "tsx": "^4.19.3",
     "typescript": "5.8.2",
-    "vitest": "^3.0.9"
+    "vitest": "^4.1.11"
   }
 }
