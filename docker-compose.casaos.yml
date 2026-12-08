@@ -1,0 +1,123 @@
+name: personal-agent
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: personal-agent-ollama
+    restart: unless-stopped
+    volumes:
+      - type: volume
+        source: ollama-models
+        target: /root/.ollama
+    deploy:
+      resources:
+        limits:
+          memory: 3G
+          cpus: "2.0"
+    x-casaos:
+      volumes:
+        - container: /root/.ollama
+          description:
+            en_us: Persistent Ollama model files
+      ports: []
+
+  personal-agent:
+    build: .
+    image: personal-agent:local
+    container_name: personal-agent
+    restart: unless-stopped
+    depends_on:
+      - ollama
+    ports:
+      - target: 8080
+        published: "8080"
+        protocol: tcp
+      - target: 6080
+        published: "6080"
+        protocol: tcp
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /data
+      PORT: "8080"
+      LLM_BASE_URL: http://ollama:11434/v1
+      LLM_API_KEY: ollama
+    volumes:
+      - type: volume
+        source: personal-agent-data
+        target: /data
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+          cpus: "1.0"
+    x-casaos:
+      envs:
+        - container: AUTH_TOKEN
+          description:
+            en_us: Login token for the LAN dashboard (required)
+        - container: LLM_MODEL
+          description:
+            en_us: Ollama model tag (default llama3.2:3b). See docs/models.md
+        - container: LLM_BASE_URL
+          description:
+            en_us: Default http://ollama:11434/v1 — switch to a cloud URL only if you want paid API
+        - container: LLM_API_KEY
+          description:
+            en_us: Use ollama for local. Set a real key only for optional cloud API
+        - container: MAIL_MODE
+          description:
+            en_us: fixture or live
+        - container: GMAIL_USER
+          description:
+            en_us: Gmail address
+        - container: GMAIL_APP_PASSWORD
+          description:
+            en_us: Gmail app password (never commit this)
+        - container: OUTLOOK_ENABLED
+          description:
+            en_us: Enable experimental Outlook web scraping (false by default)
+        - container: ENABLE_OUTLOOK_VNC
+          description:
+            en_us: Start noVNC only for one-time Outlook sign-in
+        - container: DIGEST_CRON
+          description:
+            en_us: Cron for morning digest (default 0 8 * * * America/New_York)
+        - container: TZ
+          description:
+            en_us: Timezone for digest (default America/New_York)
+      volumes:
+        - container: /data
+          description:
+            en_us: Config, digest state, and Outlook browser profile
+      ports:
+        - container: "8080"
+          description:
+            en_us: Web chat / dashboard
+        - container: "6080"
+          description:
+            en_us: Temporary noVNC for Outlook MFA login
+
+volumes:
+  personal-agent-data:
+  ollama-models:
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: personal-agent
+  author: personal-email-agent
+  category: Utilities
+  description:
+    en_us: Read-only personal email assistant with local Ollama, Gmail IMAP, optional Outlook web, LAN chat, and morning digest.
+  developer: personal-email-agent
+  icon: https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/gmail.png
+  tagline:
+    en_us: Summarize email on your home lab with local Ollama
+  title:
+    en_us: Personal Email Agent
+  port_map: "8080"
+  tips:
+    before_install:
+      en_us: Copy .env.example to .env and set AUTH_TOKEN. After start, run scripts/pull-ollama-model.sh (or docker compose exec ollama ollama pull llama3.2:3b). Outlook is experimental and may be restricted by employer policy.

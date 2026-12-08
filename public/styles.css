@@ -1,0 +1,66 @@
+:root {
+  --bg: #f4f1ea;
+  --ink: #1c1917;
+  --accent: #0f766e;
+  --panel: #fffdf8;
+  --line: #d6d3d1;
+  --err: #b91c1c;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+  background:
+    radial-gradient(1200px 600px at 10% -10%, #ccfbf1 0%, transparent 50%),
+    linear-gradient(180deg, #faf7f2, var(--bg));
+  color: var(--ink);
+  min-height: 100vh;
+}
+main { max-width: 820px; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+header h1 { margin: 0; font-size: 1.8rem; letter-spacing: -0.02em; }
+.tag { color: #57534e; margin-top: 0.25rem; }
+.panel {
+  margin-top: 1.5rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 1.25rem;
+  box-shadow: 0 10px 30px rgba(28, 25, 23, 0.04);
+}
+input {
+  width: 100%;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font: inherit;
+  margin: 0.5rem 0 0.75rem;
+}
+button {
+  background: var(--accent);
+  color: white;
+  border: 0;
+  border-radius: 999px;
+  padding: 0.65rem 1rem;
+  font: inherit;
+  cursor: pointer;
+}
+button:disabled { opacity: 0.6; cursor: wait; }
+.actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 0.75rem 0 1rem; }
+.actions button { background: #134e4a; }
+#log {
+  min-height: 220px;
+  max-height: 50vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.9rem;
+  background: #fafaf9;
+  white-space: pre-wrap;
+  font-size: 0.95rem;
+  line-height: 1.45;
+}
+#chat-form { display: flex; gap: 0.5rem; margin-top: 0.75rem; }
+#chat-form input { margin: 0; }
+.status { font-size: 0.9rem; color: #44403c; }
+.error { color: var(--err); }
+code { background: #e7e5e4; padding: 0.1rem 0.35rem; border-radius: 4px; }

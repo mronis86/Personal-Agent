@@ -1,0 +1,32 @@
+{
+  "name": "personal-email-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Self-hosted personal email assistant for CasaOS / Docker (read-only v1)",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "tsc -p tsconfig.json --noEmit"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "imapflow": "^1.0.181",
+    "node-cron": "^3.0.3",
+    "openai": "^4.86.2",
+    "playwright": "^1.51.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@types/node-cron": "^3.0.11",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  }
+}

@@ -1,0 +1,41 @@
+name: personal-agent
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: personal-agent-ollama
+    restart: unless-stopped
+    # No host port required; the app reaches ollama on the compose network.
+    # Uncomment to use host-side `ollama` CLI against this daemon:
+    # ports:
+    #   - "11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    # Keep modest; pull/run one small model at a time on a slow laptop.
+    mem_limit: 3g
+    cpus: 2.0
+
+  personal-agent:
+    build: .
+    container_name: personal-agent
+    restart: unless-stopped
+    depends_on:
+      - ollama
+    ports:
+      - "8080:8080"
+      - "6080:6080"
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /data
+      PORT: "8080"
+      LLM_BASE_URL: http://ollama:11434/v1
+      LLM_API_KEY: ollama
+    volumes:
+      - personal-agent-data:/data
+    mem_limit: 768m
+    cpus: 1.0
+
+volumes:
+  personal-agent-data:
+  ollama-models:

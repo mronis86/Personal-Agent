@@ -1,0 +1,107 @@
+import { z } from "zod";
+import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
+
+const bool = (fallback: boolean) =>
+  z
+    .string()
+    .optional()
+    .transform((v) => {
+      if (v === undefined || v === "") return fallback;
+      return ["1", "true", "yes", "on"].includes(v.toLowerCase());
+    });
+
+const schema = z.object({
+  PORT: z.coerce.number().default(8080),
+  DATA_DIR: z.string().default("./data"),
+  AUTH_TOKEN: z.string().min(8, "AUTH_TOKEN must be at least 8 characters"),
+  MAIL_MODE: z.enum(["fixture", "live"]).default("fixture"),
+  TZ: z.string().default("America/New_York"),
+  DIGEST_CRON: z.string().default("0 8 * * *"),
+  DIGEST_ENABLED: bool(true),
+
+  // Default: local Ollama (OpenAI-compatible). Cloud API is optional.
+  LLM_BASE_URL: z.string().default("http://ollama:11434/v1"),
+  LLM_API_KEY: z.string().default("ollama"),
+  LLM_MODEL: z.string().default("llama3.2:3b"),
+  LLM_TIMEOUT_MS: z.coerce.number().int().min(5000).default(180_000),
+  LLM_RETRIES: z.coerce.number().int().min(0).max(5).default(2),
+  LLM_MAX_TOKENS: z.coerce.number().int().min(64).max(2048).default(400),
+  LLM_MAX_INPUT_CHARS: z.coerce.number().int().min(500).max(20_000).default(3500),
+
+  // Low-memory processing on a slow laptop
+  MAIL_BATCH_SIZE: z.coerce.number().int().min(1).max(25).default(5),
+  MAIL_FETCH_DELAY_MS: z.coerce.number().int().min(0).default(250),
+
+  GMAIL_USER: z.string().optional().default(""),
+  GMAIL_APP_PASSWORD: z.string().optional().default(""),
+  GMAIL_HOST: z.string().default("imap.gmail.com"),
+  GMAIL_PORT: z.coerce.number().default(993),
+
+  OUTLOOK_ENABLED: bool(false),
+  OUTLOOK_EXPERIMENTAL: bool(true),
+  OUTLOOK_START_URL: z
+    .string()
+    .default("https://outlook.office.com/mail/"),
+  BROWSER_PROFILE_DIR: z.string().optional(),
+  ENABLE_OUTLOOK_VNC: bool(false),
+  VNC_PORT: z.coerce.number().default(5900),
+  NOVNC_PORT: z.coerce.number().default(6080),
+});
+
+export type AppConfig = z.infer<typeof schema> & {
+  browserProfileDir: string;
+  stateDir: string;
+};
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const parsed = schema.safeParse(env);
+  if (!parsed.success) {
+    const msg = parsed.error.issues
+      .map((i) => `${i.path.join(".")}: ${i.message}`)
+      .join("; ");
+    throw new Error(`Invalid configuration: ${msg}`);
+  }
+  const c = parsed.data;
+  const dataDir = resolve(c.DATA_DIR);
+  const browserProfileDir = resolve(
+    c.BROWSER_PROFILE_DIR || `${dataDir}/browser-profile`,
+  );
+  const stateDir = resolve(`${dataDir}/state`);
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(browserProfileDir, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  return { ...c, browserProfileDir, stateDir };
+}
+
+export function isLocalLlm(config: AppConfig): boolean {
+  const url = config.LLM_BASE_URL.toLowerCase();
+  return (
+    url.includes("11434") ||
+    url.includes("ollama") ||
+    url.includes("127.0.0.1") ||
+    url.includes("localhost")
+  );
+}
+
+/** Redact secrets for any log/status payload. */
+export function publicConfig(config: AppConfig) {
+  return {
+    port: config.PORT,
+    mailMode: config.MAIL_MODE,
+    timezone: config.TZ,
+    digestCron: config.DIGEST_CRON,
+    digestEnabled: config.DIGEST_ENABLED,
+    llmBaseUrl: config.LLM_BASE_URL,
+    llmModel: config.LLM_MODEL,
+    llmLocal: isLocalLlm(config),
+    llmTimeoutMs: config.LLM_TIMEOUT_MS,
+    mailBatchSize: config.MAIL_BATCH_SIZE,
+    gmailConfigured: Boolean(config.GMAIL_USER && config.GMAIL_APP_PASSWORD),
+    gmailUserSet: Boolean(config.GMAIL_USER),
+    outlookEnabled: config.OUTLOOK_ENABLED,
+    outlookExperimental: config.OUTLOOK_EXPERIMENTAL,
+    enableOutlookVnc: config.ENABLE_OUTLOOK_VNC,
+    novncPort: config.NOVNC_PORT,
+  };
+}

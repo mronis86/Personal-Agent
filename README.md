@@ -1,1 +1,58 @@
-# Personal-Agent
+# personal-email-agent
+
+Self-hosted, **read-only** personal email assistant for an Ubuntu home lab
+(CasaOS / Docker). Built for an ordinary slow laptop: **local Ollama by
+default** (no OpenAI bill), small batches, browser only on demand.
+
+## Features (v1)
+
+- Summarize, categorize, suggest cleanup (**suggestions only**)
+- Gmail via **IMAP app password** (readonly)
+- Experimental Outlook web scrape (Playwright; policy warning)
+- Morning digest (default 8am `America/New_York`)
+- LAN web chat/dashboard with `AUTH_TOKEN`
+- Bundled **Ollama** service + persistent model volume
+- Fixture mode for testing without real accounts
+
+It never sends, deletes, archives, or labels mail in v1.
+
+## Quick start
+
+```bash
+git clone https://github.com/mronis86/Personal-Agent.git
+cd Personal-Agent
+cp .env.example .env
+# set AUTH_TOKEN
+./scripts/first-run.sh
+```
+
+Open `http://<lab-ip>:8080`.
+
+**Full install:** [docs/install.md](docs/install.md)
+
+## Models
+
+- **Default:** local Ollama (`llama3.2:3b`) — [docs/models.md](docs/models.md)
+- Cloud OpenAI-compatible API is optional
+- Hardware helper: `./scripts/print-lab-hardware.sh`
+
+## Docs
+
+- [docs/install.md](docs/install.md) — CasaOS and Docker Compose
+- [docs/gmail-app-password.md](docs/gmail-app-password.md)
+- [docs/outlook-policy.md](docs/outlook-policy.md) — employer policy warning
+- [docs/roadmap.md](docs/roadmap.md) — approval-gated writes later
+- [docs/models.md](docs/models.md)
+
+## Develop without Docker
+
+```bash
+cp .env.example .env
+# AUTH_TOKEN=dev-token-at-least-8-chars
+# MAIL_MODE=fixture
+# For local Ollama on the host: LLM_BASE_URL=http://127.0.0.1:11434/v1
+npm install
+npm test
+npm run lint
+AUTH_TOKEN=dev-token-at-least-8-chars MAIL_MODE=fixture LLM_API_KEY= npm run dev
+```

@@ -1,0 +1,22 @@
+import { describe, expect, it } from "vitest";
+import {
+  createFixtureProvider,
+  heuristicCleanup,
+} from "../src/mail/fixtures.js";
+
+describe("fixture mailbox", () => {
+  it("lists sample gmail messages", async () => {
+    const gmail = createFixtureProvider("gmail");
+    const messages = await gmail.listMessages({ limit: 10 });
+    expect(messages.length).toBeGreaterThan(0);
+    expect(messages[0]?.mailbox).toBe("gmail");
+  });
+
+  it("suggests cleanup without mutating", async () => {
+    const gmail = createFixtureProvider("gmail");
+    const messages = await gmail.listMessages({ limit: 10 });
+    const suggestions = heuristicCleanup(messages);
+    expect(suggestions.length).toBe(messages.length);
+    expect(suggestions.some((s) => s.action === "unsubscribe")).toBe(true);
+  });
+});

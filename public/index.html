@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Personal Email Agent</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Personal Email Agent</h1>
+        <p class="tag">Read-only v1 · LAN dashboard</p>
+      </header>
+
+      <section id="login" class="panel">
+        <h2>Login</h2>
+        <p>Enter the AUTH_TOKEN from your <code>.env</code> file.</p>
+        <form id="login-form">
+          <input id="token" type="password" autocomplete="current-password" placeholder="AUTH_TOKEN" required />
+          <button type="submit">Unlock</button>
+        </form>
+        <p id="login-error" class="error" hidden></p>
+      </section>
+
+      <section id="app" class="panel" hidden>
+        <div id="status" class="status"></div>
+        <div class="actions">
+          <button id="btn-triage" type="button">Triage Gmail</button>
+          <button id="btn-digest" type="button">Run digest now</button>
+        </div>
+        <div id="chat">
+          <div id="log"></div>
+          <form id="chat-form">
+            <input id="message" type="text" placeholder="Ask for a summary, categories, or cleanup suggestions…" required />
+            <button type="submit">Send</button>
+          </form>
+        </div>
+      </section>
+    </main>
+    <script src="/app.js"></script>
+  </body>
+</html>
