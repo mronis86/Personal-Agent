@@ -18,7 +18,8 @@ export type TriageCardCategory =
   | "Receipts"
   | "Promotions"
   | "Updates"
-  | "Other";
+  | "Other"
+  | "Delete";
 
 export type TriageCardAction = CleanupSuggestion["action"];
 
@@ -30,6 +31,8 @@ export type TriageCard = {
   category: TriageCardCategory;
   action: TriageCardAction;
   important: boolean;
+  deleteReason?: string;
+  deleteConfidence?: number;
 };
 
 /** Structured progress for the dashboard Working bar / kanban streaming. */
@@ -78,13 +81,16 @@ const TRIAGE_SYSTEM = [
   "- Promotions: ...",
   "- Updates: ...",
   "- Other: ...",
+  "- Suggested delete: ...",
   "CLEANUP (suggestions only):",
   "- ...",
-  "Rules: short bullets, no fluff, never claim you sent/archived/labeled/deleted.",
+  "Rules: short bullets, no fluff. Never claim you already deleted/archived.",
   "CARD_SUMMARIES:",
   "- <messageId>: <one short summary for that message>",
   "No markdown code fences.",
 ].join("\n");
+
+const DELETE_CONFIDENCE_MIN = 0.8;
 
 function categorize(messages: MessageSummary[]): Record<string, string[]> {
   const cats: Record<string, string[]> = {
@@ -93,6 +99,7 @@ function categorize(messages: MessageSummary[]): Record<string, string[]> {
     Promotions: [],
     Updates: [],
     Other: [],
+    Delete: [],
   };
   for (const m of messages) {
     const labels = m.labels.map((l) => l.toUpperCase());
@@ -111,9 +118,19 @@ function categorizeMessage(message: MessageSummary): TriageCardCategory {
   const labels = message.labels.map((l) => l.toUpperCase());
   if (labels.some((l) => l.includes("PROMOTION"))) return "Promotions";
   if (labels.some((l) => l.includes("PURCHASE"))) return "Receipts";
-  if (labels.some((l) => l.includes("UPDATE"))) return "Updates";
-  if (labels.some((l) => l.includes("PERSONAL")) || message.unread)
+  if (labels.some((l) => l.includes("UPDATE")) || labels.some((l) => l.includes("SOCIAL")))
+    return "Updates";
+  if (labels.some((l) => l.includes("PERSONAL"))) return "Personal";
+  // First-contact / named people without labels still feel personal when unread.
+  if (
+    message.unread &&
+    /<[a-z0-9._%+-]+@(example\.com)>/i.test(message.from) &&
+    !/noreply|no-reply|newsletter|digest|notify|sales@|billing@/i.test(
+      message.from,
+    )
+  ) {
     return "Personal";
+  }
   return "Other";
 }
 
@@ -421,6 +438,10 @@ export function createTriageTools(
     const categoryById: Record<string, TriageCardCategory> = {};
     const actionById: Record<string, TriageCardAction> = {};
     const importantById: Record<string, boolean> = {};
+    const deleteMetaById: Record<
+      string,
+      { reason: string; confidence: number }
+    > = {};
     const suggestions: CleanupSuggestion[] = [];
     const partialCards: TriageCard[] = [];
 
@@ -434,18 +455,56 @@ export function createTriageTools(
 
       const senderKey = normalizeSender(m.from);
       const override = senderOverrides[senderKey];
-
-      const category = override ? override.category : baseCategory;
-      const action = override ? override.action : baseSuggestion.action;
       const important = Boolean(override?.important);
+
+      let category: TriageCardCategory = override
+        ? override.category
+        : baseCategory;
+      let action: TriageCardAction = override
+        ? override.action
+        : baseSuggestion.action;
+      let reason = override
+        ? `User feedback override: ${override.category}/${override.action}.`
+        : baseSuggestion.reason;
+      let confidence = baseSuggestion.confidence ?? 0.6;
+
+      // Safety: never suggest delete for personal, receipts, important senders, or low confidence.
+      const neverDelete =
+        important ||
+        category === "Personal" ||
+        category === "Receipts" ||
+        baseCategory === "Personal" ||
+        baseCategory === "Receipts";
+
+      if (!override && !neverDelete && action === "delete") {
+        if (confidence >= DELETE_CONFIDENCE_MIN) {
+          category = "Delete";
+          deleteMetaById[m.id] = { reason, confidence };
+        } else {
+          // Unsure → keep out of Suggested delete.
+          action = "unsubscribe";
+          reason =
+            "Possible junk but confidence too low for delete — review manually.";
+        }
+      } else if (override?.action === "delete" && !neverDelete) {
+        category = "Delete";
+        confidence = Math.max(confidence, 0.9);
+        deleteMetaById[m.id] = { reason, confidence };
+      } else if (neverDelete && action === "delete") {
+        action = "keep";
+        category = baseCategory === "Receipts" ? "Receipts" : "Personal";
+        reason =
+          "Protected (personal/receipt/important sender) — delete suggestion blocked.";
+      }
+
+      // If override moved something out of delete, respect display category.
+      if (override && override.category !== "Delete" && action !== "delete") {
+        category = override.category;
+      }
 
       categoryById[m.id] = category;
       actionById[m.id] = action;
       importantById[m.id] = important;
-
-      const reason = override
-        ? `User feedback override: ${override.category}/${override.action}.`
-        : baseSuggestion.reason;
 
       const proposedLabel =
         action === "label"
@@ -458,6 +517,7 @@ export function createTriageTools(
         action,
         reason,
         proposedLabel,
+        confidence,
       });
 
       partialCards.push({
@@ -468,6 +528,8 @@ export function createTriageTools(
         category,
         action,
         important,
+        deleteReason: deleteMetaById[m.id]?.reason,
+        deleteConfidence: deleteMetaById[m.id]?.confidence,
       });
 
       const elapsedSec = Math.max(0.05, (Date.now() - classifyStarted) / 1000);
@@ -500,6 +562,7 @@ export function createTriageTools(
       Promotions: [],
       Updates: [],
       Other: [],
+      Delete: [],
     };
     for (const m of messages) {
       const category = categoryById[m.id] ?? categorizeMessage(m);
@@ -640,6 +703,7 @@ export function createTriageTools(
 
     const cards: TriageCard[] = messages.map((m) => {
       const summary = cardSummaries.get(m.id) ?? `${m.snippet}`.slice(0, 120);
+      const meta = deleteMetaById[m.id];
       return {
         messageId: m.id,
         from: m.from,
@@ -648,6 +712,8 @@ export function createTriageTools(
         category: categoryById[m.id] ?? categorizeMessage(m),
         action: actionById[m.id] ?? baseSuggestionsById.get(m.id)!.action,
         important: Boolean(importantById[m.id]),
+        deleteReason: meta?.reason,
+        deleteConfidence: meta?.confidence,
       };
     });
 
@@ -698,6 +764,23 @@ export function createTriageTools(
       writeFileSync(boardPath, JSON.stringify(payload, null, 2), "utf8");
     } catch (err) {
       log.warn("failed to persist latest board", { error: String(err) });
+    }
+  }
+
+  function saveLatestBoardCards(cards: TriageCard[]) {
+    const existing = getLatestBoard();
+    const payload: SavedBoard = {
+      savedAt: new Date().toISOString(),
+      mailbox: existing?.mailbox ?? "gmail",
+      headline: existing?.headline ?? `${cards.length} msgs`,
+      narrative: existing?.narrative ?? "",
+      source: existing?.source ?? "board",
+      cards,
+    };
+    try {
+      writeFileSync(boardPath, JSON.stringify(payload, null, 2), "utf8");
+    } catch (err) {
+      log.warn("failed to persist latest board cards", { error: String(err) });
     }
   }
 
@@ -823,6 +906,7 @@ export function createTriageTools(
     chat,
     recordFeedback,
     getLatestBoard,
+    saveLatestBoardCards,
     runTool,
   };
 }

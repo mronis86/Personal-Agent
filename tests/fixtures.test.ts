@@ -14,9 +14,16 @@ describe("fixture mailbox", () => {
 
   it("suggests cleanup without mutating", async () => {
     const gmail = createFixtureProvider("gmail");
-    const messages = await gmail.listMessages({ limit: 10 });
+    const messages = await gmail.listMessages({ limit: 30 });
     const suggestions = heuristicCleanup(messages);
     expect(suggestions.length).toBe(messages.length);
-    expect(suggestions.some((s) => s.action === "unsubscribe")).toBe(true);
+    expect(suggestions.some((s) => s.action === "delete")).toBe(true);
+    expect(suggestions.some((s) => s.action === "keep")).toBe(true);
+  });
+
+  it("exposes about thirty diverse fixtures", async () => {
+    const gmail = createFixtureProvider("gmail");
+    const messages = await gmail.listMessages({ limit: 50 });
+    expect(messages.length).toBeGreaterThanOrEqual(28);
   });
 });

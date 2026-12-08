@@ -1,5 +1,6 @@
 import { loadConfig, publicConfig } from "./config.js";
 import { createMailServices } from "./mail/index.js";
+import { createMailActions } from "./mail/actions.js";
 import { createLlmClient } from "./llm/client.js";
 import { createTriageTools } from "./agent/triage.js";
 import { startDigestScheduler } from "./digest/scheduler.js";
@@ -9,15 +10,16 @@ import { log } from "./logger.js";
 async function main() {
   const config = loadConfig();
   const mail = createMailServices(config);
+  const actions = createMailActions(config, mail);
   const llm = createLlmClient(config);
   const triage = createTriageTools(mail, config, llm);
   const digest = startDigestScheduler(config, triage);
-  const server = createAppServer({ config, mail, triage, digest });
+  const server = createAppServer({ config, mail, triage, digest, actions });
 
   server.listen(config.PORT, "0.0.0.0", () => {
     log.info("personal-agent listening", {
       ...publicConfig(config),
-      note: "Browser stays off until an Outlook run; mail is processed in small batches.",
+      note: "Trash moves require ALLOW_WRITE_ACTIONS=true; recoverable in Gmail Trash ~30 days.",
     });
   });
 

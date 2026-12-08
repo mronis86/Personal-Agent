@@ -21,6 +21,23 @@ export type CleanupSuggestion = {
   action: "archive" | "label" | "unsubscribe" | "delete" | "keep";
   reason: string;
   proposedLabel?: string;
+  /** 0–1 confidence when action is delete */
+  confidence?: number;
+};
+
+export type TrashMoveResult = {
+  ok: boolean;
+  messageId: string;
+  dryRun?: boolean;
+  simulated?: boolean;
+  error?: string;
+};
+
+export type MailboxWriteOps = {
+  /** Move message to Trash (recoverable). Never expunges. */
+  moveToTrash: (messageId: string) => Promise<TrashMoveResult>;
+  /** Move message from Trash back to INBOX. */
+  restoreFromTrash: (messageId: string) => Promise<TrashMoveResult>;
 };
 
 export type ListInboxInput = {
@@ -35,19 +52,5 @@ export type MailboxProvider = {
   phase: "v1" | "experimental";
   listMessages: (input: ListInboxInput) => Promise<MessageSummary[]>;
   getMessage: (messageId: string) => Promise<MessageDetail | null>;
-};
-
-/** Future write surface — not exposed in v1. */
-export type MailboxWriteOps = {
-  sendMessage: (input: {
-    to: string[];
-    subject: string;
-    bodyText: string;
-  }) => Promise<{ messageId: string }>;
-  archiveMessage: (messageId: string) => Promise<{ ok: true }>;
-  deleteMessage: (messageId: string) => Promise<{ ok: true }>;
-  labelMessage: (
-    messageId: string,
-    labels: string[],
-  ) => Promise<{ ok: true }>;
+  writes?: MailboxWriteOps;
 };

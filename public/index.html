@@ -10,7 +10,7 @@
     <main>
       <section id="login" class="panel login-panel">
         <h1>Personal Email Agent</h1>
-        <p class="tag">Read-only v1 · LAN dashboard</p>
+        <p class="tag">LAN dashboard · Trash moves opt-in</p>
         <h2>Login</h2>
         <p>Enter the AUTH_TOKEN from your <code>.env</code> file.</p>
         <form id="login-form">
@@ -24,12 +24,13 @@
         <header class="topbar">
           <div class="brand">
             <h1>Personal Email Agent</h1>
-            <p class="tag">Read-only v1 · LAN dashboard</p>
+            <p class="tag">LAN dashboard · Trash moves opt-in</p>
           </div>
           <div id="status" class="status"></div>
           <div class="actions">
             <button id="btn-triage" type="button">Triage Gmail</button>
             <button id="btn-digest" type="button">Run digest now</button>
+            <button id="btn-undo" type="button" class="secondary" disabled title="Nothing to undo">Undo</button>
             <button id="btn-chat-toggle" type="button" class="secondary" aria-expanded="false" aria-controls="chat-drawer">Chat</button>
           </div>
         </header>
@@ -71,8 +72,28 @@
               <h3>Other</h3>
               <div class="column-cards" id="col-Other"></div>
             </section>
+            <section class="column column-delete" data-category="Delete">
+              <div class="column-heading">
+                <h3>Suggested delete</h3>
+                <button id="btn-delete-all" type="button" class="danger" disabled title="Enable ALLOW_WRITE_ACTIONS=true to delete">Delete all 0</button>
+              </div>
+              <div class="column-cards" id="col-Delete"></div>
+            </section>
           </div>
         </div>
+
+        <dialog id="delete-confirm">
+          <form method="dialog" id="delete-confirm-form">
+            <h3>Delete selected emails?</h3>
+            <p id="delete-confirm-summary"></p>
+            <ul id="delete-confirm-list"></ul>
+            <p class="hint">Moves to Gmail Trash (recoverable ~30 days). Never permanently expunges.</p>
+            <div class="dialog-actions">
+              <button value="cancel" class="secondary">Cancel</button>
+              <button value="confirm" class="danger">Delete</button>
+            </div>
+          </form>
+        </dialog>
 
         <aside id="chat-drawer" class="chat-drawer" hidden>
           <div class="chat-drawer-header">

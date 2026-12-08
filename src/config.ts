@@ -30,13 +30,18 @@ const schema = z.object({
   LLM_MAX_INPUT_CHARS: z.coerce.number().int().min(500).max(20_000).default(3500),
 
   // Low-memory processing on a slow laptop
-  MAIL_BATCH_SIZE: z.coerce.number().int().min(1).max(25).default(5),
+  MAIL_BATCH_SIZE: z.coerce.number().int().min(1).max(50).default(30),
   MAIL_FETCH_DELAY_MS: z.coerce.number().int().min(0).default(250),
 
   GMAIL_USER: z.string().optional().default(""),
   GMAIL_APP_PASSWORD: z.string().optional().default(""),
   GMAIL_HOST: z.string().default("imap.gmail.com"),
   GMAIL_PORT: z.coerce.number().default(993),
+
+  // Write actions (Trash moves) are off by default — explicit opt-in.
+  ALLOW_WRITE_ACTIONS: bool(false),
+  // When true with writes enabled: log + simulate only (no IMAP mutation).
+  WRITE_DRY_RUN: bool(false),
 
   OUTLOOK_ENABLED: bool(false),
   OUTLOOK_EXPERIMENTAL: bool(true),
@@ -99,6 +104,8 @@ export function publicConfig(config: AppConfig) {
     mailBatchSize: config.MAIL_BATCH_SIZE,
     gmailConfigured: Boolean(config.GMAIL_USER && config.GMAIL_APP_PASSWORD),
     gmailUserSet: Boolean(config.GMAIL_USER),
+    allowWriteActions: config.ALLOW_WRITE_ACTIONS,
+    writeDryRun: config.WRITE_DRY_RUN,
     outlookEnabled: config.OUTLOOK_ENABLED,
     outlookExperimental: config.OUTLOOK_EXPERIMENTAL,
     enableOutlookVnc: config.ENABLE_OUTLOOK_VNC,

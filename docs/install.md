@@ -7,10 +7,11 @@ Background email processing does not need to be fast. Keep memory low.
 
 - A LAN web inbox Kanban board + chat (port **8080**) with a login token
 - **Local Ollama** for summaries (default — no OpenAI bill)
-- Read-only Gmail triage via IMAP app password
+- Gmail triage via IMAP app password (read by default)
+- Optional **Suggested delete** to Gmail Trash when `ALLOW_WRITE_ACTIONS=true`
 - Optional experimental Outlook web (browser only when used)
 - Morning digest (default **8:00 America/New_York**)
-- Fixture mode for a first test without real mail
+- Fixture mode (~30 sample emails) for a first test without real mail
 
 ## Before you start
 
@@ -33,7 +34,8 @@ nano .env   # or use any text editor
 3. Set at least:
 
 - `AUTH_TOKEN` — long random string (dashboard password)
-- Leave `MAIL_MODE=fixture` for a first test
+- Leave `MAIL_MODE=fixture` for a first test (`MAIL_BATCH_SIZE=30` fills the board)
+- Leave `ALLOW_WRITE_ACTIONS=false` until you want Trash moves (see [gmail-app-password.md](./gmail-app-password.md))
 - Leave LLM settings on Ollama defaults unless your laptop is ~4GB RAM
   (then set `LLM_MODEL=llama3.2:1b` — see [models.md](./models.md))
 
@@ -109,8 +111,17 @@ GMAIL_APP_PASSWORD=xxxx xxxx xxxx xxxx
 
 4. `docker compose up -d` again.
 
-The app opens Gmail IMAP as **read-only** and does not change flags.
-Never put the app password in the repo or logs.
+Reads are the default. To enable **Suggested delete → Trash** (recoverable
+~30 days, never expunge), also set:
+
+```env
+ALLOW_WRITE_ACTIONS=true
+```
+
+Optional dry-run (no IMAP mutation): `WRITE_DRY_RUN=true`.
+
+Never put the app password in the repo or logs. Details:
+[gmail-app-password.md](./gmail-app-password.md).
 
 ## Outlook (experimental)
 

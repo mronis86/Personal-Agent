@@ -1,20 +1,21 @@
 # personal-email-agent
 
-Self-hosted, **read-only** personal email assistant for an Ubuntu home lab
-(CasaOS / Docker). Built for an ordinary slow laptop: **local Ollama by
-default** (no OpenAI bill), small batches, browser only on demand.
+Self-hosted personal email assistant for an Ubuntu home lab (CasaOS / Docker).
+Built for an ordinary slow laptop: **local Ollama by default** (no OpenAI bill),
+small batches, browser only on demand.
 
 ## Features (v1)
 
-- Summarize, categorize, suggest cleanup (**suggestions only**)
-- Gmail via **IMAP app password** (readonly)
+- Summarize, categorize, suggest cleanup on a kanban board
+- Gmail via **IMAP app password** (read by default)
+- Optional **Suggested delete → Gmail Trash** behind `ALLOW_WRITE_ACTIONS` (off by default; confirmation + Undo; never expunge)
 - Experimental Outlook web scrape (Playwright; policy warning)
 - Morning digest (default 8am `America/New_York`)
-- LAN web inbox Kanban board + chat/dashboard with `AUTH_TOKEN` (read-only; learns from your category corrections)
+- LAN web inbox Kanban board + chat (`AUTH_TOKEN`); learns from category / Keep / Delete feedback
 - Bundled **Ollama** service + persistent model volume
-- Fixture mode for testing without real accounts
+- Fixture mode with ~30 sample messages covering every column
 
-It never sends, deletes, archives, or labels mail in v1.
+Writes stay off until you set `ALLOW_WRITE_ACTIONS=true`. See [docs/gmail-app-password.md](docs/gmail-app-password.md).
 
 ## Quick start
 

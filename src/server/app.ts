@@ -12,6 +12,7 @@ import { publicConfig } from "../config.js";
 import type { TriageTools } from "../agent/triage.js";
 import type { DigestScheduler } from "../digest/scheduler.js";
 import type { MailServices } from "../mail/index.js";
+import type { MailActions } from "../mail/actions.js";
 import { runOutlookInteractiveLogin } from "../mail/outlook-web.js";
 import { extractToken, timingSafeEqualStr } from "./auth.js";
 import { log } from "../logger.js";
@@ -51,8 +52,9 @@ export function createAppServer(opts: {
   mail: MailServices;
   triage: TriageTools;
   digest: DigestScheduler;
+  actions: MailActions;
 }) {
-  const { config, mail, triage, digest } = opts;
+  const { config, mail, triage, digest, actions } = opts;
 
   type TaskProgress = {
     label: string;
@@ -229,7 +231,114 @@ export function createAppServer(opts: {
 
         if (req.method === "GET" && path === "/api/board") {
           const board = triage.getLatestBoard();
-          sendJson(res, 200, board || { cards: [], savedAt: null });
+          sendJson(res, 200, {
+            ...(board || { cards: [], savedAt: null }),
+            allowWriteActions: config.ALLOW_WRITE_ACTIONS,
+            writeDryRun: config.WRITE_DRY_RUN,
+            undoAvailable: Boolean(actions.getUndoBatch()?.items?.length),
+          });
+          return;
+        }
+
+        if (req.method === "POST" && path === "/api/mail/keep") {
+          const raw = await readBody(req);
+          const body = JSON.parse(raw || "{}") as {
+            messageId?: string;
+            sender?: string;
+            subject?: string;
+            originalCategory?: string;
+            originalAction?: string;
+          };
+          if (!body.messageId || !body.sender) {
+            sendJson(res, 400, { error: "messageId and sender required" });
+            return;
+          }
+          await actions.keepMessage({
+            messageId: body.messageId,
+            sender: body.sender,
+            subject: body.subject || "",
+          });
+          // Train classifier: Keep means not-delete.
+          await triage.recordFeedback({
+            messageId: body.messageId,
+            sender: body.sender,
+            originalCategory: (body.originalCategory as any) || "Delete",
+            originalAction: (body.originalAction as any) || "delete",
+            correctedCategory: "Other",
+            correctedAction: "keep",
+            important: false,
+            vote: "down",
+          });
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+
+        if (req.method === "POST" && path === "/api/mail/delete") {
+          const raw = await readBody(req);
+          const body = JSON.parse(raw || "{}") as {
+            items?: Array<{
+              messageId: string;
+              sender: string;
+              subject?: string;
+              originalCategory?: string;
+              originalAction?: string;
+            }>;
+          };
+          const items = body.items || [];
+          if (!items.length) {
+            sendJson(res, 400, { error: "items required" });
+            return;
+          }
+
+          const result = await actions.deleteMessages(
+            items.map((it) => ({
+              messageId: it.messageId,
+              sender: it.sender,
+              subject: it.subject || "",
+            })),
+          );
+          if (!result.ok) {
+            sendJson(res, 403, { error: result.error });
+            return;
+          }
+
+          for (const it of items) {
+            await triage.recordFeedback({
+              messageId: it.messageId,
+              sender: it.sender,
+              originalCategory: (it.originalCategory as any) || "Delete",
+              originalAction: (it.originalAction as any) || "delete",
+              correctedCategory: "Delete",
+              correctedAction: "delete",
+              important: false,
+              vote: "up",
+            });
+          }
+
+          // Drop deleted cards from persisted board.
+          const board = triage.getLatestBoard();
+          if (board?.cards?.length) {
+            const removed = new Set(items.map((i) => i.messageId));
+            const nextCards = board.cards.filter((c) => !removed.has(c.messageId));
+            // Re-save via a lightweight write using record path internals:
+            // triageMailboxAndSave isn't available; use chat-less persist by
+            // calling getLatestBoard + filesystem via a dedicated helper.
+            triage.saveLatestBoardCards(nextCards);
+          }
+
+          sendJson(res, 200, result);
+          return;
+        }
+
+        if (req.method === "POST" && path === "/api/mail/undo") {
+          const result = await actions.undoLast();
+          if (!result.ok) {
+            sendJson(res, result.error?.includes("disabled") ? 403 : 400, {
+              error: result.error,
+            });
+            return;
+          }
+          sendJson(res, 200, result);
           return;
         }
 

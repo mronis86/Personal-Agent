@@ -10,6 +10,11 @@ const messageInput = document.getElementById("message");
 const sendBtn = chatForm.querySelector('button[type="submit"]');
 const triageBtn = document.getElementById("btn-triage");
 const digestBtn = document.getElementById("btn-digest");
+const undoBtn = document.getElementById("btn-undo");
+const deleteAllBtn = document.getElementById("btn-delete-all");
+const deleteConfirm = document.getElementById("delete-confirm");
+const deleteConfirmSummary = document.getElementById("delete-confirm-summary");
+const deleteConfirmList = document.getElementById("delete-confirm-list");
 
 const workIndicator = document.getElementById("work-indicator");
 const workDots = document.getElementById("work-dots");
@@ -25,6 +30,9 @@ const chatCloseBtn = document.getElementById("btn-chat-close");
 
 let lastStatus = null;
 let busyButtons = new Set();
+let allowWriteActions = false;
+let writeDryRun = false;
+let pendingDeleteItems = [];
 
 // Idle: never show the working indicator.
 workIndicator.hidden = true;
@@ -211,16 +219,65 @@ async function runAsyncTask({ button, startPath, startBody, onSuccess }) {
   }
 }
 
+function syncWriteUi(flags = {}) {
+  if (typeof flags.allowWriteActions === "boolean") {
+    allowWriteActions = flags.allowWriteActions;
+  }
+  if (typeof flags.writeDryRun === "boolean") {
+    writeDryRun = flags.writeDryRun;
+  }
+  const tip = allowWriteActions
+    ? writeDryRun
+      ? "Dry-run mode: deletes are simulated only"
+      : "Moves selected Suggested delete cards to Gmail Trash"
+    : "Set ALLOW_WRITE_ACTIONS=true in .env and restart to enable deletes";
+  deleteAllBtn.title = tip;
+  undoBtn.title = allowWriteActions
+    ? "Undo last Trash move"
+    : "Set ALLOW_WRITE_ACTIONS=true in .env and restart to enable undo";
+  updateDeleteAllButton();
+  document.querySelectorAll("[data-delete-btn], [data-keep-btn]").forEach((btn) => {
+    if (btn.dataset.keepBtn != null) return;
+    if (btn.dataset.deleteBtn != null) {
+      btn.disabled = !allowWriteActions;
+      btn.title = tip;
+    }
+  });
+}
+
+function updateDeleteAllButton() {
+  const n = document.querySelectorAll("#col-Delete .card").length;
+  deleteAllBtn.textContent = `Delete all ${n}`;
+  deleteAllBtn.disabled = !allowWriteActions || n === 0;
+}
+
+function updateUndoButton(available) {
+  undoBtn.disabled = !allowWriteActions || !available;
+}
+
 async function refreshStatus() {
   const s = await api("/api/status");
   lastStatus = s;
+  allowWriteActions = Boolean(s.allowWriteActions);
+  writeDryRun = Boolean(s.writeDryRun);
   statusEl.textContent =
-    `Mode: ${s.mailMode} · Model: ${s.llmModel} · Digest: ${s.digestCron} (${s.timezone}) · Batch: ${s.mailBatchSize}`;
+    `Mode: ${s.mailMode} · Model: ${s.llmModel} · Writes: ${
+      s.allowWriteActions ? (s.writeDryRun ? "dry-run" : "on") : "off"
+    } · Batch: ${s.mailBatchSize}`;
+  syncWriteUi({
+    allowWriteActions: s.allowWriteActions,
+    writeDryRun: s.writeDryRun,
+  });
 }
 
 async function loadPersistedBoard() {
   try {
     const board = await api("/api/board");
+    syncWriteUi({
+      allowWriteActions: board.allowWriteActions,
+      writeDryRun: board.writeDryRun,
+    });
+    updateUndoButton(Boolean(board.undoAvailable));
     if (Array.isArray(board.cards) && board.cards.length) {
       renderBoard(board.cards);
     } else {
@@ -284,7 +341,14 @@ function escapeHtml(s) {
     .replaceAll("'", "&#039;");
 }
 
-const CARD_CATEGORY_ORDER = ["Personal", "Receipts", "Promotions", "Updates", "Other"];
+const CARD_CATEGORY_ORDER = [
+  "Personal",
+  "Receipts",
+  "Promotions",
+  "Updates",
+  "Other",
+  "Delete",
+];
 
 function actionLabel(action) {
   switch (action) {
@@ -303,6 +367,12 @@ function actionLabel(action) {
   }
 }
 
+function categoryLabel(k) {
+  if (k === "Personal") return "Important / Personal";
+  if (k === "Delete") return "Suggested delete";
+  return k;
+}
+
 function actionBadgeClass(action) {
   return `badge-action-${action}`;
 }
@@ -319,16 +389,36 @@ function createCardElement(card) {
   const summary = card.summary ?? "";
 
   const categoryOptions = CARD_CATEGORY_ORDER.map((k) => {
-    const label =
-      k === "Personal" ? "Important / Personal" : k;
     const selected = k === card.category ? "selected" : "";
-    return `<option value="${k}" ${selected}>${escapeHtml(label)}</option>`;
+    return `<option value="${k}" ${selected}>${escapeHtml(categoryLabel(k))}</option>`;
   }).join("");
 
-  const actionOptions = ["keep", "label", "archive", "unsubscribe"].map((a) => {
+  const actionOptions = ["keep", "label", "archive", "unsubscribe", "delete"].map((a) => {
     const selected = a === card.action ? "selected" : "";
     return `<option value="${a}" ${selected}>${escapeHtml(actionLabel(a))}</option>`;
   }).join("");
+
+  const conf =
+    typeof card.deleteConfidence === "number"
+      ? ` · ${Math.round(card.deleteConfidence * 100)}%`
+      : "";
+  const deleteReason = card.deleteReason
+    ? `<div class="delete-reason">${escapeHtml(card.deleteReason)}${escapeHtml(conf)}</div>`
+    : "";
+
+  const writeTip = allowWriteActions
+    ? writeDryRun
+      ? "Dry-run: simulated only"
+      : "Move to Gmail Trash (recoverable)"
+    : "Set ALLOW_WRITE_ACTIONS=true in .env and restart";
+
+  const deleteActions =
+    card.category === "Delete" || card.action === "delete"
+      ? `<div class="card-delete-actions">
+          <button type="button" class="danger" data-delete-btn ${allowWriteActions ? "" : "disabled"} title="${escapeHtml(writeTip)}">Delete</button>
+          <button type="button" class="secondary" data-keep-btn>Keep</button>
+        </div>`
+      : "";
 
   el.innerHTML = `
     <div class="card-top">
@@ -345,6 +435,8 @@ function createCardElement(card) {
     </div>
 
     <div class="card-summary">${escapeHtml(summary)}</div>
+    ${deleteReason}
+    ${deleteActions}
 
     <div class="feedback">
       <div class="thumb-row">
@@ -421,6 +513,8 @@ function renderBoard(cards) {
     col.appendChild(createCardElement(card));
   }
   ensureEmptyPlaceholders();
+  updateDeleteAllButton();
+  syncWriteUi();
 }
 
 const boardEl = document.getElementById("board");
@@ -440,7 +534,103 @@ boardEl.addEventListener("change", async (e) => {
   }
 });
 
+function cardPayload(cardEl) {
+  return {
+    messageId: cardEl.dataset.messageId,
+    sender: cardEl.dataset.sender,
+    subject: cardEl.querySelector(".card-subject")?.textContent || "",
+    originalCategory: cardEl.dataset.originalCategory,
+    originalAction: cardEl.dataset.originalAction,
+  };
+}
+
+function openDeleteConfirm(items) {
+  pendingDeleteItems = items;
+  deleteConfirmSummary.textContent = `Move ${items.length} email${
+    items.length === 1 ? "" : "s"
+  } to Trash?`;
+  deleteConfirmList.innerHTML = items
+    .slice(0, 40)
+    .map(
+      (it) =>
+        `<li><strong>${escapeHtml(it.sender)}</strong> — ${escapeHtml(it.subject || "(no subject)")}</li>`,
+    )
+    .join("");
+  if (items.length > 40) {
+    deleteConfirmList.innerHTML += `<li>…and ${items.length - 40} more</li>`;
+  }
+  deleteConfirm.showModal();
+}
+
+async function runDeletes(items) {
+  if (!items.length) return;
+  try {
+    const result = await api("/api/mail/delete", {
+      method: "POST",
+      body: JSON.stringify({ items }),
+    });
+    const okIds = new Set(
+      (result.results || []).filter((r) => r.ok).map((r) => r.messageId),
+    );
+    for (const id of okIds) {
+      document.querySelector(`.card[data-message-id="${CSS.escape(id)}"]`)?.remove();
+    }
+    ensureEmptyPlaceholders();
+    updateDeleteAllButton();
+    updateUndoButton(Boolean(result.undoneAvailable));
+    append(
+      "system",
+      result.dryRun
+        ? `Dry-run: simulated trash for ${okIds.size} message(s).`
+        : `Moved ${okIds.size} message(s) to Trash (recoverable ~30 days).`,
+    );
+  } catch (err) {
+    append("error", String(err.message || err));
+  }
+}
+
 boardEl.addEventListener("click", async (e) => {
+  const keepBtn = e.target.closest?.("[data-keep-btn]");
+  if (keepBtn) {
+    const cardEl = keepBtn.closest(".card");
+    if (!cardEl) return;
+    const payload = cardPayload(cardEl);
+    try {
+      await api("/api/mail/keep", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      // Move visually to Other / keep.
+      const other = document.getElementById("col-Other");
+      const catSel = cardEl.querySelector(".category-select");
+      const actSel = cardEl.querySelector(".action-select");
+      if (catSel) catSel.value = "Other";
+      if (actSel) actSel.value = "keep";
+      updateCardBadges(cardEl);
+      cardEl.querySelector(".card-delete-actions")?.remove();
+      cardEl.querySelector(".delete-reason")?.remove();
+      other?.appendChild(cardEl);
+      ensureEmptyPlaceholders();
+      updateDeleteAllButton();
+      append("system", `Kept ${escapeHtml(payload.sender)} — trained as not-delete.`);
+    } catch (err) {
+      append("error", String(err.message || err));
+    }
+    return;
+  }
+
+  const deleteBtn = e.target.closest?.("[data-delete-btn]");
+  if (deleteBtn) {
+    if (!allowWriteActions) {
+      append("error", "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.");
+      return;
+    }
+    const cardEl = deleteBtn.closest(".card");
+    if (!cardEl) return;
+    openDeleteConfirm([cardPayload(cardEl)]);
+    return;
+  }
+
   const btn = e.target.closest?.(".thumb-btn");
   if (!btn) return;
 
@@ -472,6 +662,46 @@ boardEl.addEventListener("click", async (e) => {
       }),
     });
     append("system", `Saved feedback: ${escapeHtml(correctedCategory)} / ${escapeHtml(correctedAction)}`);
+  } catch (err) {
+    append("error", String(err.message || err));
+  }
+});
+
+deleteAllBtn.addEventListener("click", () => {
+  if (!allowWriteActions) {
+    append("error", "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.");
+    return;
+  }
+  const items = [...document.querySelectorAll("#col-Delete .card")].map(cardPayload);
+  if (!items.length) return;
+  openDeleteConfirm(items);
+});
+
+deleteConfirm.addEventListener("close", async () => {
+  if (deleteConfirm.returnValue !== "confirm") {
+    pendingDeleteItems = [];
+    return;
+  }
+  const items = pendingDeleteItems;
+  pendingDeleteItems = [];
+  await runDeletes(items);
+});
+
+undoBtn.addEventListener("click", async () => {
+  if (!allowWriteActions) {
+    append("error", "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.");
+    return;
+  }
+  try {
+    const result = await api("/api/mail/undo", { method: "POST", body: "{}" });
+    updateUndoButton(false);
+    append(
+      "system",
+      result.dryRun
+        ? "Dry-run undo recorded (no IMAP restore)."
+        : "Undo complete — restored last Trash batch to Inbox.",
+    );
+    // Refresh board from server so restored messages can reappear on next triage.
   } catch (err) {
     append("error", String(err.message || err));
   }

@@ -12,6 +12,8 @@ describe("triage fixture mode", () => {
       LLM_API_KEY: "ollama",
       LLM_BASE_URL: "http://127.0.0.1:9/v1",
       DATA_DIR: "./data-test",
+      MAIL_BATCH_SIZE: "30",
+      DIGEST_ENABLED: "false",
     } as NodeJS.ProcessEnv);
     const mail = createMailServices(config);
     const triage = createTriageTools(mail, config, createHeuristicLlm());
