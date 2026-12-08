@@ -35,10 +35,18 @@
         </header>
 
         <div id="work-indicator" class="work-indicator" hidden>
-          <span id="work-main">Working</span>
-          <span id="work-dots" class="work-dots">.</span>
-          <span id="work-time" class="work-time">0s</span>
-          <span id="work-stage" class="work-stage"></span>
+          <div class="work-row">
+            <span id="work-main">Working</span>
+            <span id="work-dots" class="work-dots">.</span>
+            <span id="work-time" class="work-time">0s</span>
+            <span id="work-stage" class="work-stage"></span>
+            <span id="work-eta" class="work-eta"></span>
+            <span id="work-pct" class="work-pct"></span>
+          </div>
+          <div class="work-bar" aria-hidden="true">
+            <div id="work-bar-fill" class="work-bar-fill"></div>
+          </div>
+          <div id="work-count" class="work-count"></div>
         </div>
 
         <div id="layout" class="layout">

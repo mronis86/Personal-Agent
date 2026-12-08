@@ -32,6 +32,29 @@ export type TriageCard = {
   important: boolean;
 };
 
+/** Structured progress for the dashboard Working bar / kanban streaming. */
+export type ProgressUpdate = {
+  label: string;
+  phase: "fetch" | "classify" | "summarize" | "save" | "done" | "error" | "think";
+  current: number;
+  total: number;
+  /** 0–100 */
+  percent: number;
+  /** Rough remaining seconds, when estimable */
+  etaSeconds?: number | null;
+  /** Incremental cards for the board (classify/summarize) */
+  cards?: TriageCard[];
+};
+
+export type ProgressFn = (update: ProgressUpdate | string) => void;
+
+export type ChatResult = {
+  reply: string;
+  cards?: TriageCard[];
+  boardUpdated?: boolean;
+  headline?: string;
+};
+
 export type TriageResult = {
   mailbox: MailboxId;
   headline: string;
@@ -133,9 +156,18 @@ export function createTriageTools(
   config: AppConfig,
   llm: LlmClient,
 ) {
-  type ProgressFn = (stage: string) => void;
-
   type FeedbackVote = "up" | "down";
+
+  function emit(
+    onStage: ProgressFn | undefined,
+    update: ProgressUpdate | string,
+  ) {
+    onStage?.(update);
+  }
+
+  function sleep(ms: number) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
 
   type FeedbackEntry = {
     id: string;
@@ -345,26 +377,42 @@ export function createTriageTools(
     mailbox: MailboxId = "gmail",
     onStage?: ProgressFn,
   ): Promise<TriageResult> {
-    log.info("triage start", { mailbox, batch: config.MAIL_BATCH_SIZE });
-    onStage?.(`Fetching emails (${mailbox})…`);
+    // Board triage can pull up to 50; still respects lower MAIL_BATCH_SIZE.
+    const triageLimit = Math.min(50, Math.max(1, config.MAIL_BATCH_SIZE));
+    log.info("triage start", { mailbox, batch: triageLimit });
+
+    emit(onStage, {
+      label: `Fetching emails (${mailbox})…`,
+      phase: "fetch",
+      current: 0,
+      total: 0,
+      percent: 0,
+      etaSeconds: null,
+    });
+
     const listed = await runTool(listInbox, {
       mailbox,
-      limit: config.MAIL_BATCH_SIZE,
+      limit: triageLimit,
     });
     if (!listed.ok) {
       throw new Error(listed.error || "list_inbox failed");
     }
 
     const messages = (listed.data as { messages: MessageSummary[] }).messages;
-    onStage?.(
-      `Classifying ${messages.length} message${
-        messages.length === 1 ? "" : "s"
-      }…`,
-    );
+    const total = messages.length;
+
+    emit(onStage, {
+      label: `Fetched ${total} email${total === 1 ? "" : "s"}`,
+      phase: "fetch",
+      current: 0,
+      total,
+      percent: total === 0 ? 100 : 2,
+      etaSeconds: null,
+      cards: [],
+    });
 
     const { senderOverrides, fewShotExamples } = computeInsights();
 
-    // Base actions from heuristics, then apply sender overrides (trained over time).
     const baseSuggestions = heuristicCleanup(messages);
     const baseSuggestionsById = new Map(
       baseSuggestions.map((s) => [s.messageId, s] as const),
@@ -373,9 +421,13 @@ export function createTriageTools(
     const categoryById: Record<string, TriageCardCategory> = {};
     const actionById: Record<string, TriageCardAction> = {};
     const importantById: Record<string, boolean> = {};
-
     const suggestions: CleanupSuggestion[] = [];
+    const partialCards: TriageCard[] = [];
+
+    const classifyStarted = Date.now();
+    let i = 0;
     for (const m of messages) {
+      i += 1;
       const baseCategory = categorizeMessage(m);
       const baseSuggestion = baseSuggestionsById.get(m.id);
       if (!baseSuggestion) continue;
@@ -395,8 +447,6 @@ export function createTriageTools(
         ? `User feedback override: ${override.category}/${override.action}.`
         : baseSuggestion.reason;
 
-      // If we switched to "label" but the heuristic had no proposed label,
-      // pick a sensible default so the UI badge stays readable.
       const proposedLabel =
         action === "label"
           ? baseSuggestion.proposedLabel ??
@@ -409,6 +459,39 @@ export function createTriageTools(
         reason,
         proposedLabel,
       });
+
+      partialCards.push({
+        messageId: m.id,
+        from: m.from,
+        subject: m.subject,
+        summary: m.snippet.slice(0, 120),
+        category,
+        action,
+        important,
+      });
+
+      const elapsedSec = Math.max(0.05, (Date.now() - classifyStarted) / 1000);
+      const avgPerEmail = elapsedSec / i;
+      const etaSeconds =
+        i < total ? Math.max(1, Math.round(avgPerEmail * (total - i))) : 0;
+      // Classify fills 0→70% of the overall bar.
+      const percent =
+        total === 0 ? 70 : Math.min(70, Math.round((i / total) * 70));
+
+      emit(onStage, {
+        label: `Classifying ${i}/${total} emails`,
+        phase: "classify",
+        current: i,
+        total,
+        percent,
+        etaSeconds,
+        cards: [...partialCards],
+      });
+
+      // Yield so the dashboard poll can see each increment on a slow lab UI.
+      if (total > 1) {
+        await sleep(Math.min(80, Math.max(25, Math.floor(600 / total))));
+      }
     }
 
     const categories: Record<TriageCardCategory, string[]> = {
@@ -448,7 +531,8 @@ export function createTriageTools(
       .slice(0, 12)
       .map((m) => {
         const category = categoryById[m.id] ?? categorizeMessage(m);
-        const action = actionById[m.id] ?? baseSuggestionsById.get(m.id)?.action ?? "keep";
+        const action =
+          actionById[m.id] ?? baseSuggestionsById.get(m.id)?.action ?? "keep";
         return `- ${m.id}\n  from: ${m.from}\n  subject: ${m.subject}\n  hint: ${category}/${action}\n  snippet: ${m.snippet}`;
       })
       .join("\n");
@@ -457,8 +541,25 @@ export function createTriageTools(
     let usedFallback = false;
     const cardSummaries = new Map<string, string>();
 
+    const classifyMs = Date.now() - classifyStarted;
+    // Rough summarize ETA: ~2× classify time, or at least 30s for local CPU models.
+    const summarizeEtaGuess = Math.max(
+      30,
+      Math.round((classifyMs / 1000) * 2),
+    );
+    const summarizeStarted = Date.now();
+
     try {
-      onStage?.("Summarizing with model…");
+      emit(onStage, {
+        label: "Summarizing with model…",
+        phase: "summarize",
+        current: total,
+        total,
+        percent: 78,
+        etaSeconds: summarizeEtaGuess,
+        cards: [...partialCards],
+      });
+
       const response = await llm.complete(
         TRIAGE_SYSTEM,
         [
@@ -477,7 +578,6 @@ export function createTriageTools(
         ].join("\n"),
       );
 
-      // Parse the response into narrative + per-message card summaries.
       const narrativeMarker = "NARRATIVE:";
       const cardsMarker = "CARD_SUMMARIES:";
       const narrativeIdx = response.indexOf(narrativeMarker);
@@ -493,9 +593,7 @@ export function createTriageTools(
       narrative = narrative.replace(/^NARRATIVE:\s*/i, "").trim();
 
       if (cardsIdx !== -1) {
-        const cardsText = response
-          .slice(cardsIdx + cardsMarker.length)
-          .trim();
+        const cardsText = response.slice(cardsIdx + cardsMarker.length).trim();
         const lines = cardsText.split(/\r?\n/);
         for (const line of lines) {
           const m = /^\s*[-•]\s*([^:]+?)\s*:\s*(.+)\s*$/.exec(line);
@@ -508,7 +606,19 @@ export function createTriageTools(
 
       if (!narrative.trim() || !narrative.includes("HEADLINE:")) {
         usedFallback = true;
-        onStage?.("Model output unexpected; using structured fallback…");
+        emit(onStage, {
+          label: "Model output unexpected; using structured fallback…",
+          phase: "summarize",
+          current: total,
+          total,
+          percent: 90,
+          etaSeconds: Math.max(
+            1,
+            summarizeEtaGuess -
+              Math.floor((Date.now() - summarizeStarted) / 1000),
+          ),
+          cards: [...partialCards],
+        });
         narrative = fallbackNarrative(headline, categories, suggestions);
       }
     } catch (err) {
@@ -516,7 +626,15 @@ export function createTriageTools(
         error: String(err),
       });
       usedFallback = true;
-      onStage?.("Model unavailable/slow; using structured fallback…");
+      emit(onStage, {
+        label: "Model unavailable/slow; using structured fallback…",
+        phase: "summarize",
+        current: total,
+        total,
+        percent: 90,
+        etaSeconds: null,
+        cards: [...partialCards],
+      });
       narrative = fallbackNarrative(headline, categories, suggestions);
     }
 
@@ -533,7 +651,16 @@ export function createTriageTools(
       };
     });
 
-    onStage?.("Done.");
+    emit(onStage, {
+      label: "Done.",
+      phase: "done",
+      current: total,
+      total,
+      percent: 100,
+      etaSeconds: 0,
+      cards,
+    });
+
     return {
       mailbox,
       headline,
@@ -547,7 +674,64 @@ export function createTriageTools(
     };
   }
 
-  async function chat(message: string, onStage?: ProgressFn): Promise<string> {
+  const boardPath = join(config.stateDir, "latest-board.json");
+
+  type SavedBoard = {
+    savedAt: string;
+    mailbox: MailboxId;
+    headline: string;
+    narrative: string;
+    source: string;
+    cards: TriageCard[];
+  };
+
+  function saveLatestBoard(result: TriageResult) {
+    const payload: SavedBoard = {
+      savedAt: new Date().toISOString(),
+      mailbox: result.mailbox,
+      headline: result.headline,
+      narrative: result.narrative,
+      source: result.source,
+      cards: result.cards,
+    };
+    try {
+      writeFileSync(boardPath, JSON.stringify(payload, null, 2), "utf8");
+    } catch (err) {
+      log.warn("failed to persist latest board", { error: String(err) });
+    }
+  }
+
+  function getLatestBoard(): SavedBoard | null {
+    if (!existsSync(boardPath)) return null;
+    try {
+      const raw = readFileSync(boardPath, "utf8");
+      const parsed = JSON.parse(raw) as SavedBoard;
+      if (!parsed || !Array.isArray(parsed.cards)) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  // Persist after every successful triage so the board is the source of truth.
+  const triageMailboxAndSave = async (
+    mailbox: MailboxId = "gmail",
+    onStage?: ProgressFn,
+  ): Promise<TriageResult> => {
+    const result = await triageMailbox(mailbox, onStage);
+    saveLatestBoard(result);
+    return result;
+  };
+
+  async function chat(
+    message: string,
+    onStage?: ProgressFn,
+  ): Promise<{
+    reply: string;
+    cards?: TriageCard[];
+    boardUpdated?: boolean;
+    headline?: string;
+  }> {
     const lower = message.toLowerCase();
     const wantOutlook =
       lower.includes("outlook") || lower.includes("work mail");
@@ -556,22 +740,50 @@ export function createTriageTools(
         ? "outlook-web"
         : "gmail";
 
+    // Any inbox/summary/categorize/cleanup ask fills the kanban via the same pipeline.
     if (
       /clean|tid(y|ying)|unsub|archive|label/.test(lower) ||
       /summar|inbox|digest|categ|triage|mail|email/.test(lower)
     ) {
-      const result = await triageMailbox(mailbox, onStage);
-      return [
-        result.narrative,
-        "",
-        "---",
-        `Source: ${result.source}`,
+      const result = await triageMailboxAndSave(mailbox, onStage);
+      const counts = result.cards.reduce(
+        (acc, c) => {
+          acc[c.category] = (acc[c.category] || 0) + 1;
+          return acc;
+        },
+        {} as Record<string, number>,
+      );
+      const countLine = Object.entries(counts)
+        .map(([k, n]) => `${k}: ${n}`)
+        .join(" · ");
+      const reply = [
+        result.headline,
+        countLine ? `Board updated — ${countLine}.` : "Board updated.",
+        "See the kanban columns for each email card (category + suggested action).",
         "v1 is read-only: suggestions are not applied.",
-      ].join("\n");
+        result.usedFallback
+          ? "(Used structured fallback because the local model was slow/unavailable.)"
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      return {
+        reply,
+        cards: result.cards,
+        boardUpdated: true,
+        headline: result.headline,
+      };
     }
 
     try {
-      onStage?.("Thinking with model…");
+      emit(onStage, {
+        label: "Thinking with model…",
+        phase: "think",
+        current: 0,
+        total: 1,
+        percent: 15,
+        etaSeconds: Math.max(30, Math.round(config.LLM_TIMEOUT_MS / 3000)),
+      });
       const reply = await llm.complete(
         [
           "Read-only personal email helper. Short answers.",
@@ -579,11 +791,27 @@ export function createTriageTools(
         ].join(" "),
         message.slice(0, config.LLM_MAX_INPUT_CHARS),
       );
-      onStage?.("Done.");
-      return reply;
+      emit(onStage, {
+        label: "Done.",
+        phase: "done",
+        current: 1,
+        total: 1,
+        percent: 100,
+        etaSeconds: 0,
+      });
+      return { reply };
     } catch (err) {
-      onStage?.("Model unavailable/slow.");
-      return `Local model timed out or is unavailable (${String(err)}). Try again after Ollama finishes loading, or run a triage request for the structured fallback.`;
+      emit(onStage, {
+        label: "Model unavailable/slow.",
+        phase: "error",
+        current: 0,
+        total: 1,
+        percent: 100,
+        etaSeconds: null,
+      });
+      return {
+        reply: `Local model timed out or is unavailable (${String(err)}). Try again after Ollama finishes loading, or run a triage request for the structured fallback.`,
+      };
     }
   }
 
@@ -591,9 +819,10 @@ export function createTriageTools(
     listInbox,
     suggestCleanup,
     sendMessage,
-    triageMailbox,
+    triageMailbox: triageMailboxAndSave,
     chat,
     recordFeedback,
+    getLatestBoard,
     runTool,
   };
 }

@@ -54,11 +54,23 @@ export function createAppServer(opts: {
 }) {
   const { config, mail, triage, digest } = opts;
 
+  type TaskProgress = {
+    label: string;
+    phase: string;
+    current: number;
+    total: number;
+    percent: number;
+    etaSeconds?: number | null;
+    cards?: unknown[];
+  };
+
   type TaskState = {
     startedAt: number;
     updatedAt: number;
     stage: string;
     done: boolean;
+    progress?: TaskProgress;
+    cards?: unknown[];
     result?: unknown;
     error?: string;
   };
@@ -69,10 +81,30 @@ export function createAppServer(opts: {
     return Math.max(0, Math.floor((Date.now() - task.startedAt) / 1000));
   }
 
-  function setTaskStage(taskId: string, stage: string) {
+  function applyProgress(taskId: string, update: unknown) {
     const t = tasks.get(taskId);
     if (!t || t.done) return;
-    t.stage = stage;
+
+    if (typeof update === "string") {
+      t.stage = update;
+      t.updatedAt = Date.now();
+      return;
+    }
+
+    if (!update || typeof update !== "object") return;
+    const u = update as Partial<TaskProgress> & { label?: string };
+    const label = typeof u.label === "string" ? u.label : t.stage;
+    t.stage = label;
+    t.progress = {
+      label,
+      phase: typeof u.phase === "string" ? u.phase : t.progress?.phase || "fetch",
+      current: Number(u.current ?? t.progress?.current ?? 0),
+      total: Number(u.total ?? t.progress?.total ?? 0),
+      percent: Math.max(0, Math.min(100, Number(u.percent ?? t.progress?.percent ?? 0))),
+      etaSeconds: u.etaSeconds === undefined ? t.progress?.etaSeconds ?? null : u.etaSeconds,
+      cards: Array.isArray(u.cards) ? u.cards : t.progress?.cards,
+    };
+    if (Array.isArray(u.cards)) t.cards = u.cards;
     t.updatedAt = Date.now();
   }
 
@@ -187,9 +219,17 @@ export function createAppServer(opts: {
             stage: task.stage,
             elapsedSeconds,
             done: task.done,
+            progress: task.progress,
+            cards: task.cards,
             result: task.result,
             error: task.error,
           });
+          return;
+        }
+
+        if (req.method === "GET" && path === "/api/board") {
+          const board = triage.getLatestBoard();
+          sendJson(res, 200, board || { cards: [], savedAt: null });
           return;
         }
 
@@ -200,8 +240,8 @@ export function createAppServer(opts: {
             sendJson(res, 400, { error: "message required" });
             return;
           }
-          const reply = await triage.chat(body.message.trim());
-          sendJson(res, 200, { reply });
+          const chatResult = await triage.chat(body.message.trim());
+          sendJson(res, 200, chatResult);
           return;
         }
 
@@ -224,14 +264,21 @@ export function createAppServer(opts: {
 
           void (async () => {
             try {
-              setTaskStage(taskId, "Thinking…");
-              const reply = await triage.chat(body.message!.trim(), (s) =>
-                setTaskStage(taskId, s),
+              applyProgress(taskId, {
+                label: "Thinking…",
+                phase: "think",
+                current: 0,
+                total: 1,
+                percent: 5,
+              });
+              const chatResult = await triage.chat(body.message!.trim(), (s) =>
+                applyProgress(taskId, s),
               );
               const t = tasks.get(taskId);
               if (!t) return;
               t.done = true;
-              t.result = { reply };
+              t.result = chatResult;
+              if (chatResult.cards) t.cards = chatResult.cards;
               t.updatedAt = Date.now();
             } catch (err) {
               const t = tasks.get(taskId);
@@ -269,14 +316,21 @@ export function createAppServer(opts: {
 
           void (async () => {
             try {
-              setTaskStage(taskId, "Starting…");
+              applyProgress(taskId, {
+                label: "Starting…",
+                phase: "fetch",
+                current: 0,
+                total: 0,
+                percent: 0,
+              });
               const result = await triage.triageMailbox(body.mailbox ?? "gmail", (s) =>
-                setTaskStage(taskId, s),
+                applyProgress(taskId, s),
               );
               const t = tasks.get(taskId);
               if (!t) return;
               t.done = true;
               t.result = result;
+              t.cards = result.cards;
               t.updatedAt = Date.now();
             } catch (err) {
               const t = tasks.get(taskId);
@@ -293,7 +347,12 @@ export function createAppServer(opts: {
 
         if (req.method === "POST" && path === "/api/digest/run") {
           const text = await digest.runNow();
-          sendJson(res, 200, { ok: true, digest: text });
+          const board = triage.getLatestBoard();
+          sendJson(res, 200, {
+            ok: true,
+            digest: text,
+            cards: board?.cards || [],
+          });
           return;
         }
 
@@ -309,12 +368,20 @@ export function createAppServer(opts: {
 
           void (async () => {
             try {
-              setTaskStage(taskId, "Starting…");
-              const text = await digest.runNow((s) => setTaskStage(taskId, s));
+              applyProgress(taskId, {
+                label: "Starting…",
+                phase: "fetch",
+                current: 0,
+                total: 0,
+                percent: 0,
+              });
+              const text = await digest.runNow((s) => applyProgress(taskId, s));
+              const board = triage.getLatestBoard();
               const t = tasks.get(taskId);
               if (!t) return;
               t.done = true;
-              t.result = { ok: true, digest: text };
+              t.result = { ok: true, digest: text, cards: board?.cards || [] };
+              t.cards = board?.cards || [];
               t.updatedAt = Date.now();
             } catch (err) {
               const t = tasks.get(taskId);

@@ -2,12 +2,12 @@ import cron from "node-cron";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { AppConfig } from "../config.js";
-import type { TriageTools } from "../agent/triage.js";
+import type { ProgressFn, TriageTools } from "../agent/triage.js";
 import { log } from "../logger.js";
 
 export type DigestScheduler = {
   stop: () => void;
-  runNow: (onStage?: (stage: string) => void) => Promise<string>;
+  runNow: (onStage?: ProgressFn) => Promise<string>;
 };
 
 export function startDigestScheduler(
@@ -18,7 +18,7 @@ export function startDigestScheduler(
   mkdirSync(digestDir, { recursive: true });
   let running = false;
 
-  async function runNow(onStage?: (stage: string) => void): Promise<string> {
+  async function runNow(onStage?: ProgressFn): Promise<string> {
     if (running) {
       const msg =
         "Digest already running (local models are slow). Wait for the current job to finish.";
@@ -27,11 +27,26 @@ export function startDigestScheduler(
     }
     running = true;
     const started = Date.now();
-    onStage?.("Starting digest…");
+    onStage?.({
+      label: "Starting digest…",
+      phase: "fetch",
+      current: 0,
+      total: 0,
+      percent: 0,
+      etaSeconds: null,
+    });
     log.info("morning digest starting (may be slow on CPU)");
     try {
       const result = await triage.triageMailbox("gmail", onStage);
-      onStage?.("Saving digest…");
+      onStage?.({
+        label: "Saving digest…",
+        phase: "save",
+        current: result.cards.length,
+        total: result.cards.length,
+        percent: 95,
+        etaSeconds: 1,
+        cards: result.cards,
+      });
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
       const body = [
         `# Morning digest (${stamp})`,
@@ -59,11 +74,26 @@ export function startDigestScheduler(
         elapsedMs: Date.now() - started,
         usedFallback: Boolean(result.usedFallback),
       });
-      onStage?.("Done.");
+      onStage?.({
+        label: "Done.",
+        phase: "done",
+        current: result.cards.length,
+        total: result.cards.length,
+        percent: 100,
+        etaSeconds: 0,
+        cards: result.cards,
+      });
       return body;
     } catch (err) {
+      onStage?.({
+        label: "Digest failed.",
+        phase: "error",
+        current: 0,
+        total: 0,
+        percent: 100,
+        etaSeconds: null,
+      });
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-      onStage?.("Digest failed.");
       const body = [
         `# Morning digest FAILED (${stamp})`,
         "",

@@ -15,6 +15,10 @@ const workIndicator = document.getElementById("work-indicator");
 const workDots = document.getElementById("work-dots");
 const workTime = document.getElementById("work-time");
 const workStage = document.getElementById("work-stage");
+const workEta = document.getElementById("work-eta");
+const workPct = document.getElementById("work-pct");
+const workBarFill = document.getElementById("work-bar-fill");
+const workCount = document.getElementById("work-count");
 const chatDrawer = document.getElementById("chat-drawer");
 const chatToggleBtn = document.getElementById("btn-chat-toggle");
 const chatCloseBtn = document.getElementById("btn-chat-close");
@@ -56,6 +60,16 @@ function setChatOpen(open) {
   chatToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
 }
 
+function formatEta(seconds) {
+  if (seconds == null || Number.isNaN(seconds)) return "";
+  const s = Math.max(0, Math.round(seconds));
+  if (s <= 0) return "ETA ~0s";
+  if (s < 60) return `ETA ~${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem ? `ETA ~${m}m ${rem}s` : `ETA ~${m}m`;
+}
+
 function startWorkingIndicator(targetButton, initialStage) {
   const startedAt = Date.now();
   let dots = 0;
@@ -71,6 +85,10 @@ function startWorkingIndicator(targetButton, initialStage) {
   workStage.textContent = initialStage || "";
   workTime.textContent = "0s";
   workDots.textContent = ".";
+  workEta.textContent = "";
+  workPct.textContent = "";
+  workCount.textContent = "";
+  workBarFill.style.width = "0%";
 
   function renderElapsed() {
     const seconds = Math.floor((Date.now() - startedAt) / 1000);
@@ -86,8 +104,38 @@ function startWorkingIndicator(targetButton, initialStage) {
   }, 280);
 
   return {
-    setStage(stage) {
-      if (typeof stage === "string") workStage.textContent = stage;
+    setProgress(payload) {
+      if (!payload) return;
+      if (typeof payload === "string") {
+        workStage.textContent = payload;
+        return;
+      }
+      const p = payload.progress || payload;
+      if (payload.stage) workStage.textContent = payload.stage;
+      if (typeof p.label === "string") workStage.textContent = p.label;
+
+      const percent = Math.max(0, Math.min(100, Number(p.percent ?? 0)));
+      workBarFill.style.width = `${percent}%`;
+      workPct.textContent = `${percent}%`;
+
+      const current = Number(p.current ?? 0);
+      const total = Number(p.total ?? 0);
+      if (total > 0) {
+        workCount.textContent = `${current}/${total} emails`;
+      } else if (p.phase === "fetch") {
+        workCount.textContent = "Fetching…";
+      } else {
+        workCount.textContent = "";
+      }
+
+      if (p.etaSeconds == null) workEta.textContent = "";
+      else workEta.textContent = formatEta(p.etaSeconds);
+
+      if (Array.isArray(payload.cards)) {
+        renderBoard(payload.cards);
+      } else if (Array.isArray(p.cards)) {
+        renderBoard(p.cards);
+      }
     },
     stop() {
       clearInterval(timerInt);
@@ -105,7 +153,7 @@ function startWorkingIndicator(targetButton, initialStage) {
 }
 
 async function waitForTask(taskId, controller, onDone) {
-  const pollMs = 850;
+  const pollMs = 350;
   const timeoutMs = Math.max(
     60_000,
     (lastStatus?.llmTimeoutMs ?? 180_000) * 3,
@@ -120,7 +168,7 @@ async function waitForTask(taskId, controller, onDone) {
     }
 
     const t = await getJson(`/api/tasks/${encodeURIComponent(taskId)}`);
-    if (t.stage) controller.setStage(t.stage);
+    controller.setProgress(t);
 
     if (t.done) {
       if (t.error) throw new Error(String(t.error));
@@ -129,6 +177,13 @@ async function waitForTask(taskId, controller, onDone) {
     }
 
     await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+function applyBoardFromResult(result) {
+  if (!result) return;
+  if (Array.isArray(result.cards)) {
+    renderBoard(result.cards);
   }
 }
 
@@ -144,8 +199,11 @@ async function runAsyncTask({ button, startPath, startBody, onSuccess }) {
     const taskId = startRes.taskId;
     if (!taskId) throw new Error("Missing taskId from server.");
 
-    controller.setStage("Queued…");
-    await waitForTask(taskId, controller, (result) => onSuccess(result));
+    controller.setProgress({ stage: "Queued…", progress: { percent: 0, current: 0, total: 0, phase: "fetch" } });
+    await waitForTask(taskId, controller, (result) => {
+      applyBoardFromResult(result);
+      onSuccess(result);
+    });
   } catch (err) {
     append("error", String(err.message || err));
   } finally {
@@ -160,6 +218,19 @@ async function refreshStatus() {
     `Mode: ${s.mailMode} · Model: ${s.llmModel} · Digest: ${s.digestCron} (${s.timezone}) · Batch: ${s.mailBatchSize}`;
 }
 
+async function loadPersistedBoard() {
+  try {
+    const board = await api("/api/board");
+    if (Array.isArray(board.cards) && board.cards.length) {
+      renderBoard(board.cards);
+    } else {
+      renderBoard([]);
+    }
+  } catch {
+    renderBoard([]);
+  }
+}
+
 loginForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   loginError.hidden = true;
@@ -172,9 +243,9 @@ loginForm.addEventListener("submit", async (e) => {
     appSection.hidden = false;
     workIndicator.hidden = true;
     setChatOpen(false);
-    renderBoard([]);
     await refreshStatus();
-    append("system", "Unlocked. Run Triage Gmail or open Chat for a summary.");
+    await loadPersistedBoard();
+    append("system", "Unlocked. Triage, digest, or ask chat to summarize — cards fill the board.");
   } catch (err) {
     loginError.hidden = false;
     loginError.textContent = String(err.message || err);
@@ -197,7 +268,10 @@ chatForm.addEventListener("submit", async (e) => {
     button: sendBtn,
     startPath: "/api/chat-async",
     startBody: { message },
-    onSuccess: (result) => append("agent", result.reply),
+    onSuccess: (result) => {
+      applyBoardFromResult(result);
+      append("agent", result.reply || "(empty reply)");
+    },
   });
 });
 
@@ -410,8 +484,12 @@ triageBtn.addEventListener("click", async () => {
     startPath: "/api/triage-async",
     startBody: { mailbox: "gmail" },
     onSuccess: (result) => {
-      renderBoard(result.cards || []);
-      append("agent", result.narrative);
+      applyBoardFromResult(result);
+      const n = Array.isArray(result.cards) ? result.cards.length : 0;
+      append(
+        "agent",
+        `${result.headline || "Triage complete"}\nBoard updated with ${n} email card${n === 1 ? "" : "s"}. See the columns for categories and suggested actions.`,
+      );
     },
   });
 });
@@ -422,6 +500,9 @@ digestBtn.addEventListener("click", async () => {
     button: digestBtn,
     startPath: "/api/digest/run-async",
     startBody: {},
-    onSuccess: (result) => append("digest", result.digest),
+    onSuccess: (result) => {
+      applyBoardFromResult(result);
+      append("digest", result.digest);
+    },
   });
 });
