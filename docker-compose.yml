@@ -2,7 +2,8 @@ name: personal-agent
 
 services:
   ollama:
-    image: ollama/ollama:latest
+    # Pin a release tag so lab rebuilds stay reproducible (avoid floating :latest).
+    image: ollama/ollama:0.40.21
     container_name: personal-agent-ollama
     restart: unless-stopped
     # No host port required; the app reaches ollama on the compose network.
@@ -29,6 +30,7 @@ services:
     environment:
       DATA_DIR: /data
       PORT: "8080"
+      TZ: America/New_York
       LLM_BASE_URL: http://ollama:11434/v1
       LLM_API_KEY: ollama
     volumes:
