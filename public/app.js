@@ -15,8 +15,16 @@ const workIndicator = document.getElementById("work-indicator");
 const workDots = document.getElementById("work-dots");
 const workTime = document.getElementById("work-time");
 const workStage = document.getElementById("work-stage");
+const chatDrawer = document.getElementById("chat-drawer");
+const chatToggleBtn = document.getElementById("btn-chat-toggle");
+const chatCloseBtn = document.getElementById("btn-chat-close");
 
 let lastStatus = null;
+let busyButtons = new Set();
+
+// Idle: never show the working indicator.
+workIndicator.hidden = true;
+chatDrawer.hidden = true;
 
 function append(role, text) {
   logEl.textContent += `\n[${role}]\n${text}\n`;
@@ -43,13 +51,26 @@ async function getJson(path) {
   return data;
 }
 
+function setChatOpen(open) {
+  chatDrawer.hidden = !open;
+  chatToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
 function startWorkingIndicator(targetButton, initialStage) {
   const startedAt = Date.now();
   let dots = 0;
 
+  busyButtons.add(targetButton);
   targetButton.disabled = true;
+  triageBtn.disabled = true;
+  digestBtn.disabled = true;
+  sendBtn.disabled = true;
+
   workIndicator.hidden = false;
+  workIndicator.removeAttribute("hidden");
   workStage.textContent = initialStage || "";
+  workTime.textContent = "0s";
+  workDots.textContent = ".";
 
   function renderElapsed() {
     const seconds = Math.floor((Date.now() - startedAt) / 1000);
@@ -61,8 +82,7 @@ function startWorkingIndicator(targetButton, initialStage) {
   const timerInt = setInterval(renderElapsed, 1000);
   const dotsInt = setInterval(() => {
     dots = (dots + 1) % 4;
-    const d = ".".repeat(dots);
-    workDots.textContent = d || ".";
+    workDots.textContent = ".".repeat(Math.max(1, dots));
   }, 280);
 
   return {
@@ -73,7 +93,13 @@ function startWorkingIndicator(targetButton, initialStage) {
       clearInterval(timerInt);
       clearInterval(dotsInt);
       workIndicator.hidden = true;
-      targetButton.disabled = false;
+      workIndicator.setAttribute("hidden", "");
+      busyButtons.delete(targetButton);
+      if (busyButtons.size === 0) {
+        triageBtn.disabled = false;
+        digestBtn.disabled = false;
+        sendBtn.disabled = false;
+      }
     },
   };
 }
@@ -144,13 +170,21 @@ loginForm.addEventListener("submit", async (e) => {
     });
     loginSection.hidden = true;
     appSection.hidden = false;
+    workIndicator.hidden = true;
+    setChatOpen(false);
+    renderBoard([]);
     await refreshStatus();
-    append("system", "Unlocked. Ask for an inbox summary anytime.");
+    append("system", "Unlocked. Run Triage Gmail or open Chat for a summary.");
   } catch (err) {
     loginError.hidden = false;
     loginError.textContent = String(err.message || err);
   }
 });
+
+chatToggleBtn.addEventListener("click", () => {
+  setChatOpen(chatDrawer.hidden);
+});
+chatCloseBtn.addEventListener("click", () => setChatOpen(false));
 
 chatForm.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -281,6 +315,25 @@ function updateCardBadges(cardEl) {
   importantBadge.hidden = !importantToggle.checked;
 }
 
+function ensureEmptyPlaceholders() {
+  for (const cat of CARD_CATEGORY_ORDER) {
+    const col = document.getElementById(`col-${cat}`);
+    if (!col) continue;
+    const hasCards = col.querySelector(".card") !== null;
+    let empty = col.querySelector(".empty-column");
+    if (!hasCards) {
+      if (!empty) {
+        empty = document.createElement("div");
+        empty.className = "empty-column";
+        empty.textContent = "No emails";
+        col.appendChild(empty);
+      }
+    } else if (empty) {
+      empty.remove();
+    }
+  }
+}
+
 function renderBoard(cards) {
   for (const cat of CARD_CATEGORY_ORDER) {
     const col = document.getElementById(`col-${cat}`);
@@ -293,6 +346,7 @@ function renderBoard(cards) {
     if (!col) continue;
     col.appendChild(createCardElement(card));
   }
+  ensureEmptyPlaceholders();
 }
 
 const boardEl = document.getElementById("board");
@@ -306,6 +360,7 @@ boardEl.addEventListener("change", async (e) => {
     const newCol = document.getElementById(`col-${newCat}`);
     if (newCol) newCol.appendChild(cardEl);
     cardEl.dataset.currentCategory = newCat;
+    ensureEmptyPlaceholders();
   } else if (target.classList.contains("action-select") || target.classList.contains("important-toggle")) {
     updateCardBadges(cardEl);
   }
