@@ -29,12 +29,44 @@
           <button id="btn-triage" type="button">Triage Gmail</button>
           <button id="btn-digest" type="button">Run digest now</button>
         </div>
-        <div id="chat">
-          <div id="log"></div>
-          <form id="chat-form">
-            <input id="message" type="text" placeholder="Ask for a summary, categories, or cleanup suggestions…" required />
-            <button type="submit">Send</button>
-          </form>
+        <div id="work-indicator" class="work-indicator" hidden>
+          <span id="work-main">Working</span>
+          <span id="work-dots" class="work-dots">...</span>
+          <span id="work-time" class="work-time">0s</span>
+          <span id="work-stage" class="work-stage"></span>
+        </div>
+
+        <div id="layout" class="layout">
+          <div id="board" class="kanban">
+            <section class="column" data-category="Personal">
+              <h3>Important / Personal</h3>
+              <div class="column-cards" id="col-Personal"></div>
+            </section>
+            <section class="column" data-category="Receipts">
+              <h3>Receipts</h3>
+              <div class="column-cards" id="col-Receipts"></div>
+            </section>
+            <section class="column" data-category="Promotions">
+              <h3>Promotions</h3>
+              <div class="column-cards" id="col-Promotions"></div>
+            </section>
+            <section class="column" data-category="Updates">
+              <h3>Updates</h3>
+              <div class="column-cards" id="col-Updates"></div>
+            </section>
+            <section class="column" data-category="Other">
+              <h3>Other</h3>
+              <div class="column-cards" id="col-Other"></div>
+            </section>
+          </div>
+
+          <section id="chat-panel" class="chat-panel">
+            <div id="log"></div>
+            <form id="chat-form">
+              <input id="message" type="text" placeholder="Ask for a summary, categories, or cleanup suggestions…" required />
+              <button type="submit">Send</button>
+            </form>
+          </section>
         </div>
       </section>
     </main>

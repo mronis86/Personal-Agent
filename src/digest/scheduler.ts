@@ -7,7 +7,7 @@ import { log } from "../logger.js";
 
 export type DigestScheduler = {
   stop: () => void;
-  runNow: () => Promise<string>;
+  runNow: (onStage?: (stage: string) => void) => Promise<string>;
 };
 
 export function startDigestScheduler(
@@ -18,7 +18,7 @@ export function startDigestScheduler(
   mkdirSync(digestDir, { recursive: true });
   let running = false;
 
-  async function runNow(): Promise<string> {
+  async function runNow(onStage?: (stage: string) => void): Promise<string> {
     if (running) {
       const msg =
         "Digest already running (local models are slow). Wait for the current job to finish.";
@@ -27,9 +27,11 @@ export function startDigestScheduler(
     }
     running = true;
     const started = Date.now();
+    onStage?.("Starting digest…");
     log.info("morning digest starting (may be slow on CPU)");
     try {
-      const result = await triage.triageMailbox("gmail");
+      const result = await triage.triageMailbox("gmail", onStage);
+      onStage?.("Saving digest…");
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
       const body = [
         `# Morning digest (${stamp})`,
@@ -57,9 +59,11 @@ export function startDigestScheduler(
         elapsedMs: Date.now() - started,
         usedFallback: Boolean(result.usedFallback),
       });
+      onStage?.("Done.");
       return body;
     } catch (err) {
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      onStage?.("Digest failed.");
       const body = [
         `# Morning digest FAILED (${stamp})`,
         "",

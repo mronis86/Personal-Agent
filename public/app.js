@@ -7,6 +7,17 @@ const logEl = document.getElementById("log");
 const chatForm = document.getElementById("chat-form");
 const messageInput = document.getElementById("message");
 
+const sendBtn = chatForm.querySelector('button[type="submit"]');
+const triageBtn = document.getElementById("btn-triage");
+const digestBtn = document.getElementById("btn-digest");
+
+const workIndicator = document.getElementById("work-indicator");
+const workDots = document.getElementById("work-dots");
+const workTime = document.getElementById("work-time");
+const workStage = document.getElementById("work-stage");
+
+let lastStatus = null;
+
 function append(role, text) {
   logEl.textContent += `\n[${role}]\n${text}\n`;
   logEl.scrollTop = logEl.scrollHeight;
@@ -25,8 +36,100 @@ async function api(path, options = {}) {
   return data;
 }
 
+async function getJson(path) {
+  const res = await fetch(path);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function startWorkingIndicator(targetButton, initialStage) {
+  const startedAt = Date.now();
+  let dots = 0;
+
+  targetButton.disabled = true;
+  workIndicator.hidden = false;
+  workStage.textContent = initialStage || "";
+
+  function renderElapsed() {
+    const seconds = Math.floor((Date.now() - startedAt) / 1000);
+    workTime.textContent = `${seconds}s`;
+  }
+
+  renderElapsed();
+
+  const timerInt = setInterval(renderElapsed, 1000);
+  const dotsInt = setInterval(() => {
+    dots = (dots + 1) % 4;
+    const d = ".".repeat(dots);
+    workDots.textContent = d || ".";
+  }, 280);
+
+  return {
+    setStage(stage) {
+      if (typeof stage === "string") workStage.textContent = stage;
+    },
+    stop() {
+      clearInterval(timerInt);
+      clearInterval(dotsInt);
+      workIndicator.hidden = true;
+      targetButton.disabled = false;
+    },
+  };
+}
+
+async function waitForTask(taskId, controller, onDone) {
+  const pollMs = 850;
+  const timeoutMs = Math.max(
+    60_000,
+    (lastStatus?.llmTimeoutMs ?? 180_000) * 3,
+  );
+  const startedAt = Date.now();
+
+  while (true) {
+    if (Date.now() - startedAt > timeoutMs) {
+      throw new Error(
+        `Request timed out after ${Math.floor(timeoutMs / 1000)}s. Ollama on the lab can take a few minutes.`,
+      );
+    }
+
+    const t = await getJson(`/api/tasks/${encodeURIComponent(taskId)}`);
+    if (t.stage) controller.setStage(t.stage);
+
+    if (t.done) {
+      if (t.error) throw new Error(String(t.error));
+      onDone(t.result);
+      return;
+    }
+
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+async function runAsyncTask({ button, startPath, startBody, onSuccess }) {
+  const controller = startWorkingIndicator(button, "Working…");
+  try {
+    // Start task first (should return quickly), then poll for stages+completion.
+    const startRes = await api(startPath, {
+      method: "POST",
+      body: JSON.stringify(startBody),
+    });
+
+    const taskId = startRes.taskId;
+    if (!taskId) throw new Error("Missing taskId from server.");
+
+    controller.setStage("Queued…");
+    await waitForTask(taskId, controller, (result) => onSuccess(result));
+  } catch (err) {
+    append("error", String(err.message || err));
+  } finally {
+    controller.stop();
+  }
+}
+
 async function refreshStatus() {
   const s = await api("/api/status");
+  lastStatus = s;
   statusEl.textContent =
     `Mode: ${s.mailMode} · Model: ${s.llmModel} · Digest: ${s.digestCron} (${s.timezone}) · Batch: ${s.mailBatchSize}`;
 }
@@ -55,36 +158,215 @@ chatForm.addEventListener("submit", async (e) => {
   if (!message) return;
   messageInput.value = "";
   append("you", message);
+
+  await runAsyncTask({
+    button: sendBtn,
+    startPath: "/api/chat-async",
+    startBody: { message },
+    onSuccess: (result) => append("agent", result.reply),
+  });
+});
+
+function escapeHtml(s) {
+  return String(s)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+const CARD_CATEGORY_ORDER = ["Personal", "Receipts", "Promotions", "Updates", "Other"];
+
+function actionLabel(action) {
+  switch (action) {
+    case "keep":
+      return "Keep";
+    case "label":
+      return "Label";
+    case "archive":
+      return "Archive";
+    case "unsubscribe":
+      return "Unsubscribe";
+    case "delete":
+      return "Delete";
+    default:
+      return action;
+  }
+}
+
+function actionBadgeClass(action) {
+  return `badge-action-${action}`;
+}
+
+function createCardElement(card) {
+  const el = document.createElement("div");
+  el.className = "card";
+  el.dataset.messageId = card.messageId;
+  el.dataset.sender = card.from;
+  el.dataset.originalCategory = card.category;
+  el.dataset.originalAction = card.action;
+
+  const importantInitial = Boolean(card.important);
+  const summary = card.summary ?? "";
+
+  const categoryOptions = CARD_CATEGORY_ORDER.map((k) => {
+    const label =
+      k === "Personal" ? "Important / Personal" : k;
+    const selected = k === card.category ? "selected" : "";
+    return `<option value="${k}" ${selected}>${escapeHtml(label)}</option>`;
+  }).join("");
+
+  const actionOptions = ["keep", "label", "archive", "unsubscribe"].map((a) => {
+    const selected = a === card.action ? "selected" : "";
+    return `<option value="${a}" ${selected}>${escapeHtml(actionLabel(a))}</option>`;
+  }).join("");
+
+  el.innerHTML = `
+    <div class="card-top">
+      <div style="min-width: 0;">
+        <div class="card-from">${escapeHtml(card.from)}</div>
+        <div class="card-subject">${escapeHtml(card.subject)}</div>
+      </div>
+      <div class="badges">
+        <span class="badge ${escapeHtml(actionBadgeClass(card.action))}" data-action-badge>${escapeHtml(
+          actionLabel(card.action),
+        )}</span>
+        <span class="badge badge-important" data-important-badge ${importantInitial ? "" : "hidden"}>Important</span>
+      </div>
+    </div>
+
+    <div class="card-summary">${escapeHtml(summary)}</div>
+
+    <div class="feedback">
+      <div class="thumb-row">
+        <button type="button" class="thumb-btn" data-vote="up">Thumbs up</button>
+        <button type="button" class="thumb-btn" data-vote="down">Thumbs down</button>
+      </div>
+      <div class="controls-row">
+        <label style="display:flex; gap:0.25rem; align-items:center;">
+          Category
+          <select class="category-select">
+            ${categoryOptions}
+          </select>
+        </label>
+        <label style="display:flex; gap:0.25rem; align-items:center;">
+          Action
+          <select class="action-select">
+            ${actionOptions}
+          </select>
+        </label>
+        <label style="display:flex; gap:0.35rem; align-items:center;">
+          <input class="important-toggle" type="checkbox" ${importantInitial ? "checked" : ""} />
+          Important
+        </label>
+      </div>
+    </div>
+  `;
+
+  return el;
+}
+
+function updateCardBadges(cardEl) {
+  const actionSel = cardEl.querySelector(".action-select");
+  const importantToggle = cardEl.querySelector(".important-toggle");
+  const actionBadge = cardEl.querySelector("[data-action-badge]");
+  const importantBadge = cardEl.querySelector("[data-important-badge]");
+  if (!actionSel || !actionBadge || !importantToggle || !importantBadge) return;
+
+  const action = actionSel.value;
+  actionBadge.className = `badge ${actionBadgeClass(action)}`;
+  actionBadge.textContent = actionLabel(action);
+
+  importantBadge.hidden = !importantToggle.checked;
+}
+
+function renderBoard(cards) {
+  for (const cat of CARD_CATEGORY_ORDER) {
+    const col = document.getElementById(`col-${cat}`);
+    if (!col) continue;
+    col.textContent = "";
+  }
+
+  for (const card of cards || []) {
+    const col = document.getElementById(`col-${card.category}`);
+    if (!col) continue;
+    col.appendChild(createCardElement(card));
+  }
+}
+
+const boardEl = document.getElementById("board");
+boardEl.addEventListener("change", async (e) => {
+  const target = e.target;
+  const cardEl = target.closest?.(".card");
+  if (!cardEl) return;
+
+  if (target.classList.contains("category-select")) {
+    const newCat = target.value;
+    const newCol = document.getElementById(`col-${newCat}`);
+    if (newCol) newCol.appendChild(cardEl);
+    cardEl.dataset.currentCategory = newCat;
+  } else if (target.classList.contains("action-select") || target.classList.contains("important-toggle")) {
+    updateCardBadges(cardEl);
+  }
+});
+
+boardEl.addEventListener("click", async (e) => {
+  const btn = e.target.closest?.(".thumb-btn");
+  if (!btn) return;
+
+  const vote = btn.dataset.vote;
+  const cardEl = btn.closest(".card");
+  if (!vote || !cardEl) return;
+
+  const categorySel = cardEl.querySelector(".category-select");
+  const actionSel = cardEl.querySelector(".action-select");
+  const importantToggle = cardEl.querySelector(".important-toggle");
+  if (!categorySel || !actionSel || !importantToggle) return;
+
+  const correctedCategory = categorySel.value;
+  const correctedAction = actionSel.value;
+  const important = Boolean(importantToggle.checked);
+
   try {
-    const data = await api("/api/chat", {
+    await api("/api/feedback", {
       method: "POST",
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({
+        messageId: cardEl.dataset.messageId,
+        sender: cardEl.dataset.sender,
+        originalCategory: cardEl.dataset.originalCategory,
+        originalAction: cardEl.dataset.originalAction,
+        correctedCategory,
+        correctedAction,
+        important,
+        vote,
+      }),
     });
-    append("agent", data.reply);
+    append("system", `Saved feedback: ${escapeHtml(correctedCategory)} / ${escapeHtml(correctedAction)}`);
   } catch (err) {
     append("error", String(err.message || err));
   }
 });
 
-document.getElementById("btn-triage").addEventListener("click", async () => {
+triageBtn.addEventListener("click", async () => {
   append("system", "Running Gmail triage…");
-  try {
-    const data = await api("/api/triage", {
-      method: "POST",
-      body: JSON.stringify({ mailbox: "gmail" }),
-    });
-    append("agent", data.narrative);
-  } catch (err) {
-    append("error", String(err.message || err));
-  }
+  await runAsyncTask({
+    button: triageBtn,
+    startPath: "/api/triage-async",
+    startBody: { mailbox: "gmail" },
+    onSuccess: (result) => {
+      renderBoard(result.cards || []);
+      append("agent", result.narrative);
+    },
+  });
 });
 
-document.getElementById("btn-digest").addEventListener("click", async () => {
+digestBtn.addEventListener("click", async () => {
   append("system", "Running morning digest now…");
-  try {
-    const data = await api("/api/digest/run", { method: "POST", body: "{}" });
-    append("digest", data.digest);
-  } catch (err) {
-    append("error", String(err.message || err));
-  }
+  await runAsyncTask({
+    button: digestBtn,
+    startPath: "/api/digest/run-async",
+    startBody: {},
+    onSuccess: (result) => append("digest", result.digest),
+  });
 });

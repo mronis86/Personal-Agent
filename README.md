@@ -10,7 +10,7 @@ default** (no OpenAI bill), small batches, browser only on demand.
 - Gmail via **IMAP app password** (readonly)
 - Experimental Outlook web scrape (Playwright; policy warning)
 - Morning digest (default 8am `America/New_York`)
-- LAN web chat/dashboard with `AUTH_TOKEN`
+- LAN web inbox Kanban board + chat/dashboard with `AUTH_TOKEN` (read-only; learns from your category corrections)
 - Bundled **Ollama** service + persistent model volume
 - Fixture mode for testing without real accounts
 

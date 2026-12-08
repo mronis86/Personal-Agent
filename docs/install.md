@@ -5,7 +5,7 @@ Background email processing does not need to be fast. Keep memory low.
 
 ## What you will get
 
-- A LAN web page (port **8080**) with a login token
+- A LAN web inbox Kanban board + chat (port **8080**) with a login token
 - **Local Ollama** for summaries (default — no OpenAI bill)
 - Read-only Gmail triage via IMAP app password
 - Optional experimental Outlook web (browser only when used)

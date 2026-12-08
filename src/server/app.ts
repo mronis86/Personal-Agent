@@ -3,6 +3,7 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
+import { randomUUID } from "node:crypto";
 import { readFileSync, existsSync } from "node:fs";
 import { join, extname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,6 +53,28 @@ export function createAppServer(opts: {
   digest: DigestScheduler;
 }) {
   const { config, mail, triage, digest } = opts;
+
+  type TaskState = {
+    startedAt: number;
+    updatedAt: number;
+    stage: string;
+    done: boolean;
+    result?: unknown;
+    error?: string;
+  };
+
+  const tasks = new Map<string, TaskState>();
+
+  function getElapsedSeconds(task: TaskState): number {
+    return Math.max(0, Math.floor((Date.now() - task.startedAt) / 1000));
+  }
+
+  function setTaskStage(taskId: string, stage: string) {
+    const t = tasks.get(taskId);
+    if (!t || t.done) return;
+    t.stage = stage;
+    t.updatedAt = Date.now();
+  }
 
   function requireAuth(
     req: IncomingMessage,
@@ -106,6 +129,70 @@ export function createAppServer(opts: {
           return;
         }
 
+        if (req.method === "POST" && path === "/api/feedback") {
+          const raw = await readBody(req);
+          const body = JSON.parse(raw || "{}") as {
+            messageId?: string;
+            sender?: string;
+            originalCategory?: string;
+            originalAction?: string;
+            correctedCategory?: string;
+            correctedAction?: string;
+            important?: boolean;
+            vote?: "up" | "down";
+          };
+
+          if (
+            !body.messageId ||
+            !body.sender ||
+            !body.originalCategory ||
+            !body.originalAction ||
+            !body.correctedCategory ||
+            !body.correctedAction ||
+            !body.vote
+          ) {
+            sendJson(res, 400, { error: "missing_fields" });
+            return;
+          }
+
+          await triage.recordFeedback({
+            messageId: body.messageId,
+            sender: body.sender,
+            originalCategory: body.originalCategory as any,
+            originalAction: body.originalAction as any,
+            correctedCategory: body.correctedCategory as any,
+            correctedAction: body.correctedAction as any,
+            important: Boolean(body.important),
+            vote: body.vote,
+          });
+
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+
+        if (req.method === "GET" && path.startsWith("/api/tasks/")) {
+          const taskId = path.slice("/api/tasks/".length);
+          const task = tasks.get(taskId);
+          if (!task) {
+            sendJson(res, 404, { error: "task_not_found" });
+            return;
+          }
+          const elapsedSeconds = getElapsedSeconds(task);
+          // Basic cleanup: finished tasks older than ~30 minutes are removed.
+          if (task.done && Date.now() - task.updatedAt > 30 * 60 * 1000) {
+            tasks.delete(taskId);
+          }
+          sendJson(res, 200, {
+            taskId,
+            stage: task.stage,
+            elapsedSeconds,
+            done: task.done,
+            result: task.result,
+            error: task.error,
+          });
+          return;
+        }
+
         if (req.method === "POST" && path === "/api/chat") {
           const raw = await readBody(req);
           const body = JSON.parse(raw || "{}") as { message?: string };
@@ -118,6 +205,47 @@ export function createAppServer(opts: {
           return;
         }
 
+        if (req.method === "POST" && path === "/api/chat-async") {
+          const raw = await readBody(req);
+          const body = JSON.parse(raw || "{}") as { message?: string };
+          if (!body.message?.trim()) {
+            sendJson(res, 400, { error: "message required" });
+            return;
+          }
+
+          const taskId = randomUUID();
+          const startedAt = Date.now();
+          tasks.set(taskId, {
+            startedAt,
+            updatedAt: startedAt,
+            stage: "Queued…",
+            done: false,
+          });
+
+          void (async () => {
+            try {
+              setTaskStage(taskId, "Thinking…");
+              const reply = await triage.chat(body.message!.trim(), (s) =>
+                setTaskStage(taskId, s),
+              );
+              const t = tasks.get(taskId);
+              if (!t) return;
+              t.done = true;
+              t.result = { reply };
+              t.updatedAt = Date.now();
+            } catch (err) {
+              const t = tasks.get(taskId);
+              if (!t) return;
+              t.done = true;
+              t.error = String(err);
+              t.updatedAt = Date.now();
+            }
+          })();
+
+          sendJson(res, 200, { taskId });
+          return;
+        }
+
         if (req.method === "POST" && path === "/api/triage") {
           const raw = await readBody(req);
           const body = JSON.parse(raw || "{}") as { mailbox?: "gmail" | "outlook-web" };
@@ -126,9 +254,78 @@ export function createAppServer(opts: {
           return;
         }
 
+        if (req.method === "POST" && path === "/api/triage-async") {
+          const raw = await readBody(req);
+          const body = JSON.parse(raw || "{}") as { mailbox?: "gmail" | "outlook-web" };
+
+          const taskId = randomUUID();
+          const startedAt = Date.now();
+          tasks.set(taskId, {
+            startedAt,
+            updatedAt: startedAt,
+            stage: "Queued…",
+            done: false,
+          });
+
+          void (async () => {
+            try {
+              setTaskStage(taskId, "Starting…");
+              const result = await triage.triageMailbox(body.mailbox ?? "gmail", (s) =>
+                setTaskStage(taskId, s),
+              );
+              const t = tasks.get(taskId);
+              if (!t) return;
+              t.done = true;
+              t.result = result;
+              t.updatedAt = Date.now();
+            } catch (err) {
+              const t = tasks.get(taskId);
+              if (!t) return;
+              t.done = true;
+              t.error = String(err);
+              t.updatedAt = Date.now();
+            }
+          })();
+
+          sendJson(res, 200, { taskId });
+          return;
+        }
+
         if (req.method === "POST" && path === "/api/digest/run") {
           const text = await digest.runNow();
           sendJson(res, 200, { ok: true, digest: text });
+          return;
+        }
+
+        if (req.method === "POST" && path === "/api/digest/run-async") {
+          const taskId = randomUUID();
+          const startedAt = Date.now();
+          tasks.set(taskId, {
+            startedAt,
+            updatedAt: startedAt,
+            stage: "Queued…",
+            done: false,
+          });
+
+          void (async () => {
+            try {
+              setTaskStage(taskId, "Starting…");
+              const text = await digest.runNow((s) => setTaskStage(taskId, s));
+              const t = tasks.get(taskId);
+              if (!t) return;
+              t.done = true;
+              t.result = { ok: true, digest: text };
+              t.updatedAt = Date.now();
+            } catch (err) {
+              const t = tasks.get(taskId);
+              if (!t) return;
+              t.done = true;
+              t.error = String(err);
+              t.updatedAt = Date.now();
+            }
+          })();
+
+          sendJson(res, 200, { taskId });
           return;
         }
 
