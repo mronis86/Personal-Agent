@@ -36,8 +36,12 @@ const schema = z.object({
   MAIL_FETCH_LIMIT: z.coerce.number().int().min(1).max(100).default(50),
   // Only consider live mail newer than this many days (IMAP SINCE / Gmail newer_than).
   MAIL_LOOKBACK_DAYS: z.coerce.number().int().min(1).max(365).default(14),
-  // Default scan scope: INBOX (all tabs) or promotions-only bulk cleanup.
-  MAIL_SCOPE: z.enum(["inbox", "promotions"]).default("inbox"),
+  // Default Gmail tab to scan. Primary is the focus; other tabs are bonus.
+  MAIL_SCOPE: z
+    .enum(["primary", "promotions", "social", "updates", "forums", "all"])
+    .default("primary"),
+  // When MAIL_SCOPE=all (or Scan all tabs), cap per tab.
+  MAIL_PER_TAB_LIMIT: z.coerce.number().int().min(1).max(50).default(15),
   MAIL_FETCH_DELAY_MS: z.coerce.number().int().min(0).default(250),
 
   GMAIL_USER: z.string().optional().default(""),
@@ -112,6 +116,7 @@ export function publicConfig(config: AppConfig) {
     mailFetchLimit: config.MAIL_FETCH_LIMIT,
     mailLookbackDays: config.MAIL_LOOKBACK_DAYS,
     mailScope: config.MAIL_SCOPE,
+    mailPerTabLimit: config.MAIL_PER_TAB_LIMIT,
     gmailConfigured: Boolean(config.GMAIL_USER && config.GMAIL_APP_PASSWORD),
     gmailUserSet: Boolean(config.GMAIL_USER),
     allowWriteActions: config.ALLOW_WRITE_ACTIONS,

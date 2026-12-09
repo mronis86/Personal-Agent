@@ -8,8 +8,33 @@ export type GmailTab =
   | "Updates"
   | "Forums";
 
-/** Which mailbox slice to scan. */
-export type MailScope = "inbox" | "promotions";
+/**
+ * Which Gmail tab(s) to scan.
+ * `all` = limited fetch per tab (Scan all tabs).
+ */
+export type MailScope =
+  | "primary"
+  | "promotions"
+  | "social"
+  | "updates"
+  | "forums"
+  | "all";
+
+export const GMAIL_TABS: GmailTab[] = [
+  "Primary",
+  "Promotions",
+  "Social",
+  "Updates",
+  "Forums",
+];
+
+export const MAIL_SCOPES: MailScope[] = [
+  "primary",
+  "promotions",
+  "social",
+  "updates",
+  "all",
+];
 
 export type MessageSummary = {
   id: string;
@@ -62,8 +87,10 @@ export type ListInboxInput = {
   query?: string;
   /** Override config lookback (days). */
   lookbackDays?: number;
-  /** inbox (default) or promotions-only cleanup pass. */
+  /** Which Gmail tab(s) to fetch. Default: primary. */
   scope?: MailScope;
+  /** When scope=all, max messages per tab (defaults to limit or config). */
+  perTabLimit?: number;
 };
 
 export type GmailConnectionTestResult = {
@@ -72,6 +99,7 @@ export type GmailConnectionTestResult = {
   trashPath?: string;
   host?: string;
   user?: string;
+  testedAt?: string;
   error?: string;
   errorCode?:
     | "not_configured"
@@ -89,4 +117,26 @@ export type MailboxProvider = {
   getMessage: (messageId: string) => Promise<MessageDetail | null>;
   writes?: MailboxWriteOps;
   testConnection?: () => Promise<GmailConnectionTestResult>;
+};
+
+/** Built-in AI/kanban categories inside a Gmail tab bucket. */
+export type BuiltinBoardCategory =
+  | "Personal"
+  | "Receipts"
+  | "Updates"
+  | "Other"
+  | "Delete";
+
+export type CustomCategory = {
+  id: string;
+  name: string;
+  description?: string;
+  /** Optional keyword hints for heuristics / few-shot prompts */
+  keywords?: string[];
+  createdAt: string;
+};
+
+export type CategoryModel = {
+  builtin: BuiltinBoardCategory[];
+  custom: CustomCategory[];
 };

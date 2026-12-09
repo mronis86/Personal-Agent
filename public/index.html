@@ -24,32 +24,35 @@
         <header class="topbar">
           <div class="brand">
             <h1>Personal Email Agent</h1>
-            <p class="tag">LAN dashboard · Trash moves opt-in</p>
+            <p class="tag">Gmail tabs first · Trash moves opt-in</p>
           </div>
-          <div id="status" class="status"></div>
-          <div class="scope-bar" aria-label="Scan scope">
-            <label>
-              Scope
-              <select id="mail-scope">
-                <option value="inbox">INBOX</option>
-                <option value="promotions">Promotions only</option>
-              </select>
-            </label>
-            <label>
+          <div class="status-stack">
+            <div id="status" class="status"></div>
+            <div id="conn-status" class="conn-status" title="Gmail connection">Gmail: not tested</div>
+          </div>
+          <div class="triage-controls">
+            <div class="scope-seg" id="mail-scope-seg" role="group" aria-label="Triage scope">
+              <button type="button" class="scope-btn" data-scope="primary">Primary</button>
+              <button type="button" class="scope-btn" data-scope="promotions">Promotions</button>
+              <button type="button" class="scope-btn" data-scope="social">Social</button>
+              <button type="button" class="scope-btn" data-scope="updates">Updates</button>
+              <button type="button" class="scope-btn" data-scope="all">All tabs</button>
+            </div>
+            <label class="mini-field">
               Days
               <input id="mail-lookback" type="number" min="1" max="365" value="14" />
             </label>
-            <label>
+            <label class="mini-field">
               Limit
               <input id="mail-fetch-limit" type="number" min="1" max="100" value="50" />
             </label>
-          </div>
-          <div class="actions">
-            <button id="btn-test-gmail" type="button" class="secondary">Test Gmail connection</button>
-            <button id="btn-triage" type="button">Triage Gmail</button>
-            <button id="btn-digest" type="button">Run digest now</button>
-            <button id="btn-undo" type="button" class="secondary" disabled title="Nothing to undo">Undo</button>
-            <button id="btn-chat-toggle" type="button" class="secondary" aria-expanded="false" aria-controls="chat-drawer">Chat</button>
+            <div class="actions actions-primary">
+              <button id="btn-test-gmail" type="button" class="secondary">Test Gmail</button>
+              <button id="btn-triage" type="button">Triage</button>
+              <button id="btn-digest" type="button" class="secondary">Digest</button>
+              <button id="btn-undo" type="button" class="secondary" disabled title="Nothing to undo">Undo</button>
+              <button id="btn-chat-toggle" type="button" class="secondary" aria-expanded="false" aria-controls="chat-drawer">Chat</button>
+            </div>
           </div>
         </header>
 
@@ -68,8 +71,23 @@
           <div id="work-count" class="work-count"></div>
         </div>
 
+        <nav id="gmail-tab-bar" class="gmail-tab-bar" aria-label="Gmail buckets">
+          <button type="button" class="gmail-tab active" data-board-tab="Primary">
+            Primary <span class="tab-count" data-count-for="Primary">0</span>
+          </button>
+          <button type="button" class="gmail-tab" data-board-tab="Promotions">
+            Promotions <span class="tab-count" data-count-for="Promotions">0</span>
+          </button>
+          <button type="button" class="gmail-tab" data-board-tab="Social">
+            Social <span class="tab-count" data-count-for="Social">0</span>
+          </button>
+          <button type="button" class="gmail-tab" data-board-tab="Updates">
+            Updates <span class="tab-count" data-count-for="Updates">0</span>
+          </button>
+        </nav>
+
         <div id="layout" class="layout">
-          <div id="board" class="kanban" aria-label="Inbox board">
+          <div id="board-primary" class="kanban" aria-label="Primary AI board">
             <section class="column" data-category="Personal">
               <h3>Important / Personal</h3>
               <div class="column-cards" id="col-Personal"></div>
@@ -78,12 +96,8 @@
               <h3>Receipts</h3>
               <div class="column-cards" id="col-Receipts"></div>
             </section>
-            <section class="column" data-category="Promotions">
-              <h3>Promotions</h3>
-              <div class="column-cards" id="col-Promotions"></div>
-            </section>
             <section class="column" data-category="Updates">
-              <h3>Updates</h3>
+              <h3>Updates-ish</h3>
               <div class="column-cards" id="col-Updates"></div>
             </section>
             <section class="column" data-category="Other">
@@ -97,6 +111,26 @@
               </div>
               <div class="column-cards" id="col-Delete"></div>
             </section>
+          </div>
+
+          <div id="board-bulk" class="bulk-board" hidden aria-label="Bulk delete review">
+            <div class="bulk-header">
+              <div>
+                <h2 id="bulk-title">Review for bulk delete</h2>
+                <p id="bulk-summary" class="bulk-summary">0 suggested · 0 keep</p>
+              </div>
+              <button id="btn-bulk-delete" type="button" class="danger" disabled>Delete all suggested</button>
+            </div>
+            <div class="bulk-columns">
+              <section class="column column-delete">
+                <h3>Suggested delete</h3>
+                <div class="column-cards" id="col-Bulk-Delete"></div>
+              </section>
+              <section class="column">
+                <h3>Keep / review</h3>
+                <div class="column-cards" id="col-Bulk-Keep"></div>
+              </section>
+            </div>
           </div>
         </div>
 

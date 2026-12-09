@@ -13,9 +13,16 @@ const digestBtn = document.getElementById("btn-digest");
 const testGmailBtn = document.getElementById("btn-test-gmail");
 const undoBtn = document.getElementById("btn-undo");
 const deleteAllBtn = document.getElementById("btn-delete-all");
-const mailScopeEl = document.getElementById("mail-scope");
+const bulkDeleteBtn = document.getElementById("btn-bulk-delete");
 const mailLookbackEl = document.getElementById("mail-lookback");
 const mailFetchLimitEl = document.getElementById("mail-fetch-limit");
+const mailScopeSeg = document.getElementById("mail-scope-seg");
+const connStatusEl = document.getElementById("conn-status");
+const boardPrimary = document.getElementById("board-primary");
+const boardBulk = document.getElementById("board-bulk");
+const bulkTitle = document.getElementById("bulk-title");
+const bulkSummary = document.getElementById("bulk-summary");
+const gmailTabBar = document.getElementById("gmail-tab-bar");
 const deleteConfirm = document.getElementById("delete-confirm");
 const deleteConfirmSummary = document.getElementById("delete-confirm-summary");
 const deleteConfirmList = document.getElementById("delete-confirm-list");
@@ -37,6 +44,10 @@ let busyButtons = new Set();
 let allowWriteActions = false;
 let writeDryRun = false;
 let pendingDeleteItems = [];
+let allCards = [];
+let activeBoardTab = localStorage.getItem("boardTab") || "Primary";
+let selectedScope = localStorage.getItem("mailScope") || "primary";
+let lastConn = null;
 
 // Idle: never show the working indicator.
 workIndicator.hidden = true;
@@ -261,6 +272,11 @@ function updateDeleteAllButton() {
   const n = document.querySelectorAll("#col-Delete .card").length;
   deleteAllBtn.textContent = `Delete all ${n}`;
   deleteAllBtn.disabled = !allowWriteActions || n === 0;
+  const bulkN = document.querySelectorAll("#col-Bulk-Delete .card").length;
+  if (bulkDeleteBtn) {
+    bulkDeleteBtn.textContent = `Delete all suggested (${bulkN})`;
+    bulkDeleteBtn.disabled = !allowWriteActions || bulkN === 0;
+  }
 }
 
 function updateUndoButton(available) {
@@ -292,14 +308,49 @@ function readScopeOptions() {
     1,
     Math.min(100, Number(mailFetchLimitEl.value) || 50),
   );
-  const scope = mailScopeEl.value === "promotions" ? "promotions" : "inbox";
-  return { lookbackDays, limit, scope, mailbox: "gmail" };
+  return {
+    lookbackDays,
+    limit,
+    scope: selectedScope || "primary",
+    mailbox: "gmail",
+  };
+}
+
+function syncScopeButtons() {
+  for (const btn of mailScopeSeg.querySelectorAll(".scope-btn")) {
+    btn.classList.toggle("active", btn.dataset.scope === selectedScope);
+  }
 }
 
 function applyScopeDefaults(s) {
-  if (s.mailScope) mailScopeEl.value = s.mailScope;
+  if (!localStorage.getItem("mailScope") && s.mailScope) {
+    selectedScope = s.mailScope;
+  }
   if (s.mailLookbackDays) mailLookbackEl.value = String(s.mailLookbackDays);
   if (s.mailFetchLimit) mailFetchLimitEl.value = String(s.mailFetchLimit);
+  syncScopeButtons();
+}
+
+function setConnStatus(result) {
+  lastConn = result;
+  if (!result) {
+    connStatusEl.textContent = lastStatus?.gmailConfigured
+      ? "Gmail: configured · not tested"
+      : lastStatus?.mailMode === "fixture"
+        ? "Gmail: fixture mode"
+        : "Gmail: not configured";
+    connStatusEl.className = "conn-status";
+    return;
+  }
+  if (result.ok) {
+    connStatusEl.textContent = `Gmail: connected · inbox ${result.inboxCount ?? "?"}`;
+    connStatusEl.className = "conn-status ok";
+  } else {
+    connStatusEl.textContent = `Gmail: ${result.errorCode || "error"} — ${
+      result.error || "failed"
+    }`;
+    connStatusEl.className = "conn-status bad";
+  }
 }
 
 async function refreshStatus(fetchedOverride) {
@@ -313,13 +364,15 @@ async function refreshStatus(fetchedOverride) {
     allowWriteActions: s.allowWriteActions,
     writeDryRun: s.writeDryRun,
   });
-  testGmailBtn.disabled = s.mailMode === "fixture" ? false : !s.gmailConfigured;
+  testGmailBtn.disabled = false;
   testGmailBtn.title =
     s.mailMode === "fixture"
       ? "Fixture mode: simulated connection test"
       : s.gmailConfigured
         ? "IMAP read-only login check"
-        : "Set GMAIL_USER and GMAIL_APP_PASSWORD in .env";
+        : "Set GMAIL_USER and GMAIL_APP_PASSWORD in .env first";
+  if (s.lastConnectionTest) setConnStatus(s.lastConnectionTest);
+  else setConnStatus(null);
 }
 
 async function loadPersistedBoard() {
@@ -400,11 +453,12 @@ function escapeHtml(s) {
 const CARD_CATEGORY_ORDER = [
   "Personal",
   "Receipts",
-  "Promotions",
   "Updates",
   "Other",
   "Delete",
 ];
+
+const GMAIL_BOARD_TABS = ["Primary", "Promotions", "Social", "Updates"];
 
 function actionLabel(action) {
   switch (action) {
@@ -426,7 +480,15 @@ function actionLabel(action) {
 function categoryLabel(k) {
   if (k === "Personal") return "Important / Personal";
   if (k === "Delete") return "Suggested delete";
+  if (k === "Updates") return "Updates-ish";
+  if (k === "Promotions") return "Other";
   return k;
+}
+
+function normalizeCategory(cat) {
+  if (cat === "Promotions") return "Other";
+  if (CARD_CATEGORY_ORDER.includes(cat)) return cat;
+  return "Other";
 }
 
 function actionBadgeClass(action) {
@@ -573,9 +635,9 @@ function updateCardBadges(cardEl) {
   importantBadge.hidden = !importantToggle.checked;
 }
 
-function ensureEmptyPlaceholders() {
-  for (const cat of CARD_CATEGORY_ORDER) {
-    const col = document.getElementById(`col-${cat}`);
+function ensureEmptyPlaceholders(ids) {
+  for (const id of ids) {
+    const col = document.getElementById(id);
     if (!col) continue;
     const hasCards = col.querySelector(".card") !== null;
     let empty = col.querySelector(".empty-column");
@@ -592,24 +654,72 @@ function ensureEmptyPlaceholders() {
   }
 }
 
-function renderBoard(cards) {
-  for (const cat of CARD_CATEGORY_ORDER) {
-    const col = document.getElementById(`col-${cat}`);
-    if (!col) continue;
-    col.textContent = "";
+function updateTabCounts(cards) {
+  const counts = Object.fromEntries(GMAIL_BOARD_TABS.map((t) => [t, 0]));
+  for (const c of cards || []) {
+    const tab = c.gmailTab || "Primary";
+    if (counts[tab] != null) counts[tab] += 1;
   }
+  for (const tab of GMAIL_BOARD_TABS) {
+    const el = document.querySelector(`[data-count-for="${tab}"]`);
+    if (el) el.textContent = String(counts[tab] || 0);
+  }
+  for (const btn of gmailTabBar.querySelectorAll(".gmail-tab")) {
+    btn.classList.toggle("active", btn.dataset.boardTab === activeBoardTab);
+  }
+}
 
-  for (const card of cards || []) {
-    const col = document.getElementById(`col-${card.category}`);
-    if (!col) continue;
-    col.appendChild(createCardElement(card));
+function renderBoard(cards) {
+  allCards = Array.isArray(cards) ? cards : [];
+  updateTabCounts(allCards);
+
+  const tabCards = allCards.filter(
+    (c) => (c.gmailTab || "Primary") === activeBoardTab,
+  );
+
+  const isPrimary = activeBoardTab === "Primary";
+  boardPrimary.hidden = !isPrimary;
+  boardBulk.hidden = isPrimary;
+
+  if (isPrimary) {
+    for (const cat of CARD_CATEGORY_ORDER) {
+      const col = document.getElementById(`col-${cat}`);
+      if (col) col.textContent = "";
+    }
+    for (const card of tabCards) {
+      const cat = normalizeCategory(card.category);
+      const col = document.getElementById(`col-${cat}`);
+      if (!col) continue;
+      col.appendChild(createCardElement({ ...card, category: cat }));
+    }
+    ensureEmptyPlaceholders(CARD_CATEGORY_ORDER.map((c) => `col-${c}`));
+    updateDeleteAllButton();
+  } else {
+    const delCol = document.getElementById("col-Bulk-Delete");
+    const keepCol = document.getElementById("col-Bulk-Keep");
+    if (delCol) delCol.textContent = "";
+    if (keepCol) keepCol.textContent = "";
+    let delN = 0;
+    let keepN = 0;
+    for (const card of tabCards) {
+      const isDel = card.category === "Delete" || card.action === "delete";
+      const col = isDel ? delCol : keepCol;
+      if (!col) continue;
+      if (isDel) delN += 1;
+      else keepN += 1;
+      col.appendChild(createCardElement(card));
+    }
+    bulkTitle.textContent = `${activeBoardTab} — review for bulk delete`;
+    bulkSummary.textContent = `${delN} suggested · ${keepN} keep/review`;
+    bulkDeleteBtn.textContent = `Delete all suggested (${delN})`;
+    bulkDeleteBtn.disabled = !allowWriteActions || delN === 0;
+    ensureEmptyPlaceholders(["col-Bulk-Delete", "col-Bulk-Keep"]);
+    updateDeleteAllButton();
   }
-  ensureEmptyPlaceholders();
-  updateDeleteAllButton();
   syncWriteUi();
 }
 
-const boardEl = document.getElementById("board");
+const boardEl = document.getElementById("layout");
 boardEl.addEventListener("change", async (e) => {
   const target = e.target;
   const cardEl = target.closest?.(".card");
@@ -799,6 +909,37 @@ undoBtn.addEventListener("click", async () => {
   }
 });
 
+mailScopeSeg.addEventListener("click", (e) => {
+  const btn = e.target.closest?.(".scope-btn");
+  if (!btn?.dataset?.scope) return;
+  selectedScope = btn.dataset.scope;
+  localStorage.setItem("mailScope", selectedScope);
+  syncScopeButtons();
+});
+
+gmailTabBar.addEventListener("click", (e) => {
+  const btn = e.target.closest?.(".gmail-tab");
+  if (!btn?.dataset?.boardTab) return;
+  activeBoardTab = btn.dataset.boardTab;
+  localStorage.setItem("boardTab", activeBoardTab);
+  renderBoard(allCards);
+});
+
+bulkDeleteBtn.addEventListener("click", () => {
+  if (!allowWriteActions) {
+    append(
+      "error",
+      "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.",
+    );
+    return;
+  }
+  const items = [...document.querySelectorAll("#col-Bulk-Delete .card")].map(
+    cardPayload,
+  );
+  if (!items.length) return;
+  openDeleteConfirm(items);
+});
+
 testGmailBtn.addEventListener("click", async () => {
   testGmailBtn.disabled = true;
   append("system", "Testing Gmail IMAP connection (read-only)…");
@@ -807,6 +948,7 @@ testGmailBtn.addEventListener("click", async () => {
       method: "POST",
       body: "{}",
     });
+    setConnStatus({ ...result, testedAt: new Date().toISOString() });
     append(
       "system",
       result.ok
@@ -814,23 +956,36 @@ testGmailBtn.addEventListener("click", async () => {
         : `Gmail connection failed (${result.errorCode || "unknown"}): ${result.error}`,
     );
   } catch (err) {
+    setConnStatus({
+      ok: false,
+      errorCode: "unknown",
+      error: String(err.message || err),
+    });
     append("error", String(err.message || err));
   } finally {
     testGmailBtn.disabled = false;
-    if (lastStatus) {
-      testGmailBtn.disabled =
-        lastStatus.mailMode === "fixture"
-          ? false
-          : !lastStatus.gmailConfigured;
-    }
   }
 });
 
 triageBtn.addEventListener("click", async () => {
   const scope = readScopeOptions();
+  // Align the visible board tab with the triage scope (All stays on current tab).
+  if (scope.scope !== "all") {
+    const map = {
+      primary: "Primary",
+      promotions: "Promotions",
+      social: "Social",
+      updates: "Updates",
+      forums: "Forums",
+    };
+    activeBoardTab = map[scope.scope] || "Primary";
+    localStorage.setItem("boardTab", activeBoardTab);
+  }
   append(
     "system",
-    `Running Gmail triage (${scope.scope}, last ${scope.lookbackDays}d, limit ${scope.limit})…`,
+    scope.scope === "all"
+      ? `Scanning all Gmail tabs (last ${scope.lookbackDays}d, limited per tab)…`
+      : `Triaging Gmail ${scope.scope} (last ${scope.lookbackDays}d, limit ${scope.limit})…`,
   );
   await runAsyncTask({
     button: triageBtn,
@@ -839,9 +994,16 @@ triageBtn.addEventListener("click", async () => {
     onSuccess: (result) => {
       applyBoardFromResult(result);
       const n = Array.isArray(result.cards) ? result.cards.length : 0;
+      const counts = result.tabCounts
+        ? Object.entries(result.tabCounts)
+            .map(([k, v]) => `${k}:${v}`)
+            .join(" · ")
+        : "";
       append(
         "agent",
-        `${result.headline || "Triage complete"}\nBoard updated with ${n} email card${n === 1 ? "" : "s"}. See the columns for categories and suggested actions.`,
+        `${result.headline || "Triage complete"}\nBoard updated with ${n} card${n === 1 ? "" : "s"}${
+          counts ? ` (${counts})` : ""
+        }. Use the Gmail tab bar to switch buckets.`,
       );
     },
   });
@@ -859,3 +1021,5 @@ digestBtn.addEventListener("click", async () => {
     },
   });
 });
+
+syncScopeButtons();

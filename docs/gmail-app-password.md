@@ -24,7 +24,8 @@ GMAIL_APP_PASSWORD=your-16-char-app-password
 # Scan defaults (also adjustable in the dashboard)
 MAIL_FETCH_LIMIT=50
 MAIL_LOOKBACK_DAYS=14
-MAIL_SCOPE=inbox
+MAIL_SCOPE=primary
+MAIL_PER_TAB_LIMIT=15
 
 # Writes stay OFF until you are ready
 ALLOW_WRITE_ACTIONS=false
@@ -44,10 +45,11 @@ sudo docker compose up -d --build
    If you see an **auth** error: wrong App Password / 2SV not on / used normal password.  
    If you see **imap_disabled**: turn IMAP on in Gmail settings (step 3).
 
-2. Keep `ALLOW_WRITE_ACTIONS=false` and triage with **INBOX**, last **14** days, limit **50**.  
-   Confirm cards show Gmail tab badges (Primary / Promotions / Social / …) and Suggested delete looks sane.
+2. Keep `ALLOW_WRITE_ACTIONS=false` and triage **Primary** (default), last **14** days.  
+   Primary shows the AI kanban (Personal / Receipts / Updates-ish / Other / Suggested delete).
 
-3. Optional bulk pass: set Scope to **Promotions only** and Triage again.
+3. Bonus cleanup: switch scope to **Promotions**, **Social**, or **Updates**, or use **All tabs**  
+   (limited per tab). Those buckets open a bulk-delete review view.
 
 4. When ready for Trash moves (still recoverable ~30 days, never expunge):
 

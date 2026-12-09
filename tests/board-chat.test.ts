@@ -18,6 +18,7 @@ describe("board is source of truth", () => {
       DATA_DIR: dataDir,
       DIGEST_ENABLED: "false",
       MAIL_BATCH_SIZE: "5",
+      MAIL_SCOPE: "all",
     } as NodeJS.ProcessEnv);
 
     const mail = createMailServices(config);

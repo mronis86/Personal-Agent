@@ -79,6 +79,7 @@ export function createAppServer(opts: {
   };
 
   const tasks = new Map<string, TaskState>();
+  let lastConnectionTest: Record<string, unknown> | null = null;
 
   function getElapsedSeconds(task: TaskState): number {
     return Math.max(0, Math.floor((Date.now() - task.startedAt) / 1000));
@@ -161,6 +162,8 @@ export function createAppServer(opts: {
             fixtureSetVersion:
               config.MAIL_MODE === "fixture" ? FIXTURE_SET_VERSION : null,
             fetchedCount: board?.fetchedCount ?? board?.cards?.length ?? 0,
+            lastConnectionTest,
+            categoryModel: triage.getCategoryModel(),
             mailboxes: mail.listAvailable().map((m) => ({
               id: m.id,
               label: m.label,
@@ -427,8 +430,17 @@ export function createAppServer(opts: {
             return;
           }
           const result = await provider.testConnection();
+          lastConnectionTest = {
+            ...result,
+            testedAt: new Date().toISOString(),
+          };
           // Always 200 so the UI can show errorCode (auth / imap_disabled) clearly.
-          sendJson(res, 200, result);
+          sendJson(res, 200, lastConnectionTest);
+          return;
+        }
+
+        if (req.method === "GET" && path === "/api/categories") {
+          sendJson(res, 200, triage.getCategoryModel());
           return;
         }
 
@@ -437,7 +449,13 @@ export function createAppServer(opts: {
           const body = JSON.parse(raw || "{}") as {
             mailbox?: "gmail" | "outlook-web";
             lookbackDays?: number;
-            scope?: "inbox" | "promotions";
+            scope?:
+              | "primary"
+              | "promotions"
+              | "social"
+              | "updates"
+              | "forums"
+              | "all";
             limit?: number;
           };
           const result = await triage.triageMailbox(body.mailbox ?? "gmail", undefined, {
@@ -454,7 +472,13 @@ export function createAppServer(opts: {
           const body = JSON.parse(raw || "{}") as {
             mailbox?: "gmail" | "outlook-web";
             lookbackDays?: number;
-            scope?: "inbox" | "promotions";
+            scope?:
+              | "primary"
+              | "promotions"
+              | "social"
+              | "updates"
+              | "forums"
+              | "all";
             limit?: number;
           };
 

@@ -1,12 +1,14 @@
 import { ImapFlow } from "imapflow";
 import type { AppConfig } from "../config.js";
 import { log } from "../logger.js";
+import { tabToGmrawCategory } from "./categories.js";
 import {
   gmailTabFromLabels,
   parseListUnsubscribeHeader,
 } from "./gmail-labels.js";
 import type {
   GmailConnectionTestResult,
+  GmailTab,
   ListInboxInput,
   MailScope,
   MailboxProvider,
@@ -14,7 +16,6 @@ import type {
   MessageSummary,
   TrashMoveResult,
 } from "./types.js";
-
 function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -223,7 +224,7 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
   }
 
   function resolveScope(input: ListInboxInput): MailScope {
-    return input.scope ?? config.MAIL_SCOPE ?? "inbox";
+    return input.scope ?? config.MAIL_SCOPE ?? "primary";
   }
 
   function resolveLookbackDays(input: ListInboxInput): number {
@@ -233,44 +234,49 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
     );
   }
 
-  async function searchUids(
-    client: ImapFlow,
-    input: ListInboxInput,
-  ): Promise<number[]> {
-    const lookbackDays = resolveLookbackDays(input);
-    const scope = resolveScope(input);
-    const since = lookbackSince(lookbackDays);
-    const limit = Math.min(
-      Math.max(input.limit ?? config.MAIL_FETCH_LIMIT, 1),
-      100,
-    );
+  function tabsForScope(scope: MailScope): GmailTab[] {
+    if (scope === "all") {
+      return ["Primary", "Promotions", "Social", "Updates"];
+    }
+    const map: Record<Exclude<MailScope, "all">, GmailTab> = {
+      primary: "Primary",
+      promotions: "Promotions",
+      social: "Social",
+      updates: "Updates",
+      forums: "Forums",
+    };
+    return [map[scope]];
+  }
 
-    let uids: number[] = [];
+  async function searchTabUids(
+    client: ImapFlow,
+    tab: GmailTab,
+    lookbackDays: number,
+    limit: number,
+    query?: string,
+  ): Promise<number[]> {
+    const since = lookbackSince(lookbackDays);
     try {
-      // Prefer Gmail's extended search when available (category tabs + newer_than).
-      const parts = [`newer_than:${lookbackDays}d`, "in:inbox"];
-      if (scope === "promotions") parts.push("category:promotions");
-      if (input.query?.trim()) {
-        parts.push(`(${input.query.trim()})`);
-      }
+      const parts = [
+        `newer_than:${lookbackDays}d`,
+        "in:inbox",
+        tabToGmrawCategory(tab),
+      ];
+      if (query?.trim()) parts.push(`(${query.trim()})`);
       const found = await client.search(
         { gmraw: parts.join(" ") },
         { uid: true },
       );
-      uids = (found || []).map(Number);
-    } catch {
-      // Fallback: standard IMAP SINCE on INBOX (no category filter).
+      const uids = (found || []).map(Number).sort((a, b) => a - b);
+      return uids.slice(-limit);
+    } catch (err) {
+      log.warn("X-GM-RAW tab search failed; falling back to SINCE", {
+        tab,
+        error: String(err),
+      });
       const found = await client.search({ since }, { uid: true });
-      uids = (found || []).map(Number);
-      if (scope === "promotions") {
-        log.warn(
-          "Gmail X-GM-RAW unavailable; promotions scope will filter client-side after fetch",
-        );
-      }
+      return (found || []).map(Number).sort((a, b) => a - b).slice(-limit);
     }
-
-    uids.sort((a, b) => a - b);
-    return uids.slice(-limit);
   }
 
   function toSummary(
@@ -286,6 +292,7 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
       headers?: Map<string, string | string[] | Buffer> | Buffer | null;
     },
     input: ListInboxInput,
+    forcedTab?: GmailTab | null,
   ): MessageSummary | null {
     const env = msg.envelope;
     const from =
@@ -302,13 +309,7 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
     const hasListUnsubscribe = parseListUnsubscribeHeader(
       headers.get("list-unsubscribe"),
     );
-    const gmailTab = gmailTabFromLabels(labels);
-    const scope = resolveScope(input);
-
-    if (scope === "promotions" && gmailTab !== "Promotions") {
-      // Client-side filter when gmraw category filter was unavailable.
-      if (!labels.some((l) => /promotion/i.test(l))) return null;
-    }
+    const gmailTab = forcedTab ?? gmailTabFromLabels(labels) ?? null;
 
     if (input.query) {
       const q = input.query.toLowerCase();
@@ -392,17 +393,42 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
     },
 
     async listMessages(input: ListInboxInput): Promise<MessageSummary[]> {
-      const limit = Math.min(
-        Math.max(input.limit ?? config.MAIL_FETCH_LIMIT, 1),
-        100,
+      const scope = resolveScope(input);
+      const lookbackDays = resolveLookbackDays(input);
+      const tabs = tabsForScope(scope);
+      const perTabLimit = Math.min(
+        50,
+        Math.max(
+          1,
+          input.perTabLimit ??
+            (scope === "all"
+              ? config.MAIL_PER_TAB_LIMIT
+              : input.limit ?? config.MAIL_FETCH_LIMIT),
+        ),
       );
+
       return withInboxReadOnly(async (client) => {
-        const uids = await searchUids(client, input);
-        if (!uids.length) return [];
+        const uidTab = new Map<number, GmailTab>();
+        for (const tab of tabs) {
+          const uids = await searchTabUids(
+            client,
+            tab,
+            lookbackDays,
+            perTabLimit,
+            input.query,
+          );
+          for (const uid of uids) {
+            // First tab wins if a message somehow matches multiple searches.
+            if (!uidTab.has(uid)) uidTab.set(uid, tab);
+          }
+        }
+
+        const allUids = [...uidTab.keys()].sort((a, b) => a - b);
+        if (!allUids.length) return [];
 
         const out: MessageSummary[] = [];
         for await (const msg of client.fetch(
-          uids.join(","),
+          allUids.join(","),
           {
             uid: true,
             flags: true,
@@ -412,15 +438,25 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
           },
           { uid: true },
         )) {
-          const summary = toSummary(msg, input);
-          if (summary) out.push(summary);
+          const uid = Number(msg.uid);
+          const forced = uidTab.get(uid);
+          const summary = toSummary(msg, input, forced);
+          if (summary) {
+            // Prefer labels when present; keep search tab as fallback.
+            if (!summary.gmailTab && forced) summary.gmailTab = forced;
+            if (forced && !summary.gmailTab) summary.gmailTab = forced;
+            if (forced && summary.gmailTab !== forced) {
+              // Trust X-GM-RAW search bucket when labels disagree / missing.
+              summary.gmailTab = forced;
+            }
+            out.push(summary);
+          }
           if (config.MAIL_FETCH_DELAY_MS > 0) {
             await sleep(config.MAIL_FETCH_DELAY_MS);
           }
         }
-        // Newest first
         out.sort((a, b) => (a.receivedAt < b.receivedAt ? 1 : -1));
-        return out.slice(0, limit);
+        return out;
       });
     },
 

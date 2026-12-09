@@ -28,17 +28,18 @@ describe("fixture board diversity + gated deletes", () => {
 
     const mail = createMailServices(config);
     const triage = createTriageTools(mail, config, createHeuristicLlm());
-    const result = await triage.triageMailbox("gmail");
+    const result = await triage.triageMailbox("gmail", undefined, {
+      scope: "all",
+    });
+
+    expect(result.cards.length).toBeGreaterThanOrEqual(28);
+    expect((result.tabCounts?.Primary ?? 0) > 0).toBe(true);
+    expect((result.tabCounts?.Promotions ?? 0) > 0).toBe(true);
+    expect((result.tabCounts?.Social ?? 0) > 0).toBe(true);
+    expect((result.tabCounts?.Updates ?? 0) > 0).toBe(true);
 
     const cats = new Set(result.cards.map((c) => c.category));
-    for (const need of [
-      "Personal",
-      "Receipts",
-      "Promotions",
-      "Updates",
-      "Other",
-      "Delete",
-    ]) {
+    for (const need of ["Personal", "Receipts", "Other", "Delete"]) {
       expect(cats.has(need as any)).toBe(true);
     }
 
@@ -97,7 +98,10 @@ describe("fixture board diversity + gated deletes", () => {
     } as NodeJS.ProcessEnv);
     const mailOn = createMailServices(enabled);
     const actionsOn = createMailActions(enabled, mailOn);
-    const before = await mailOn.gmail.listMessages({ limit: 50 });
+    const before = await mailOn.gmail.listMessages({
+      limit: 50,
+      scope: "all",
+    });
     const del = await actionsOn.deleteMessages([
       {
         messageId: "msg_fixture_017",
@@ -107,12 +111,18 @@ describe("fixture board diversity + gated deletes", () => {
     ]);
     expect(del.ok).toBe(true);
     expect(del.results[0]?.ok).toBe(true);
-    const after = await mailOn.gmail.listMessages({ limit: 50 });
+    const after = await mailOn.gmail.listMessages({
+      limit: 50,
+      scope: "all",
+    });
     expect(after.length).toBe(before.length - 1);
 
     const undo = await actionsOn.undoLast();
     expect(undo.ok).toBe(true);
-    const restored = await mailOn.gmail.listMessages({ limit: 50 });
+    const restored = await mailOn.gmail.listMessages({
+      limit: 50,
+      scope: "all",
+    });
     expect(restored.length).toBe(before.length);
 
     const auditPath = join(enabled.stateDir, "audit.jsonl");

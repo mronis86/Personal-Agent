@@ -8,10 +8,15 @@ import {
   FIXTURES,
   heuristicCleanup,
 } from "../mail/fixtures.js";
+import {
+  BUILTIN_BOARD_CATEGORIES,
+  createCategoryStore,
+} from "../mail/categories.js";
 import { displayGmailLabels } from "../mail/gmail-labels.js";
 import type { MailServices } from "../mail/index.js";
 import type {
   CleanupSuggestion,
+  GmailTab,
   MailScope,
   MailboxId,
   MessageSummary,
@@ -20,13 +25,14 @@ import type { LlmClient } from "../llm/client.js";
 import { log } from "../logger.js";
 import { runTool, type ToolDefinition } from "./tools.js";
 
+/** Built-in kanban categories inside a Gmail tab (+ custom ids later). */
 export type TriageCardCategory =
   | "Personal"
   | "Receipts"
-  | "Promotions"
   | "Updates"
   | "Other"
-  | "Delete";
+  | "Delete"
+  | (string & {});
 
 export type TriageCardAction = CleanupSuggestion["action"];
 
@@ -80,6 +86,12 @@ export type TriageResult = {
   source: string;
   cards: TriageCard[];
   usedFallback?: boolean;
+  scope?: MailScope;
+  tabCounts?: Partial<Record<GmailTab, number>>;
+  categoryModel?: {
+    builtin: string[];
+    custom: { id: string; name: string }[];
+  };
 };
 
 const TRIAGE_SYSTEM = [
@@ -90,7 +102,6 @@ const TRIAGE_SYSTEM = [
   "CATEGORIES:",
   "- Personal: ...",
   "- Receipts: ...",
-  "- Promotions: ...",
   "- Updates: ...",
   "- Other: ...",
   "- Suggested delete: ...",
@@ -104,55 +115,49 @@ const TRIAGE_SYSTEM = [
 
 const DELETE_CONFIDENCE_MIN = 0.8;
 
-function categorize(messages: MessageSummary[]): Record<string, string[]> {
-  const cats: Record<string, string[]> = {
-    Personal: [],
-    Receipts: [],
-    Promotions: [],
-    Updates: [],
-    Other: [],
-    Delete: [],
-  };
-  for (const m of messages) {
-    const labels = m.labels.map((l) => l.toUpperCase());
-    const line = `${m.subject} — ${m.from}`.slice(0, 120);
-    if (labels.some((l) => l.includes("PROMOTION"))) cats.Promotions.push(line);
-    else if (labels.some((l) => l.includes("PURCHASE"))) cats.Receipts.push(line);
-    else if (labels.some((l) => l.includes("UPDATE"))) cats.Updates.push(line);
-    else if (labels.some((l) => l.includes("PERSONAL")) || m.unread)
-      cats.Personal.push(line);
-    else cats.Other.push(line);
-  }
+function emptyBoardCategories(): Record<string, string[]> {
+  const cats: Record<string, string[]> = {};
+  for (const key of BUILTIN_BOARD_CATEGORIES) cats[key] = [];
   return cats;
+}
+
+function tabCountsFromCards(
+  cards: { gmailTab?: string | null }[],
+): Partial<Record<GmailTab, number>> {
+  const counts: Partial<Record<GmailTab, number>> = {};
+  for (const c of cards) {
+    const tab = (c.gmailTab || "Primary") as GmailTab;
+    counts[tab] = (counts[tab] || 0) + 1;
+  }
+  return counts;
 }
 
 function categorizeMessage(message: MessageSummary): TriageCardCategory {
   const labels = message.labels.map((l) => l.toUpperCase());
   const tab = message.gmailTab;
-  if (tab === "Promotions" || labels.some((l) => l.includes("PROMOTION")))
-    return "Promotions";
+  // Board categories are AI/user dimensions *inside* a Gmail tab — not Gmail tabs.
   if (labels.some((l) => l.includes("PURCHASE"))) return "Receipts";
+  if (labels.some((l) => l.includes("PERSONAL"))) return "Personal";
+  if (tab === "Primary") {
+    if (
+      message.unread &&
+      /<[a-z0-9._%+-]+@/i.test(message.from) &&
+      !/noreply|no-reply|newsletter|digest|notify|sales@|billing@/i.test(
+        message.from,
+      )
+    ) {
+      return "Personal";
+    }
+    return "Other";
+  }
   if (
     tab === "Updates" ||
     tab === "Forums" ||
-    tab === "Social" ||
-    labels.some((l) => l.includes("UPDATE")) ||
-    labels.some((l) => l.includes("SOCIAL"))
+    labels.some((l) => l.includes("UPDATE"))
   ) {
     return "Updates";
   }
-  if (labels.some((l) => l.includes("PERSONAL"))) return "Personal";
-  if (tab === "Primary") return "Personal";
-  // First-contact / named people without labels still feel personal when unread.
-  if (
-    message.unread &&
-    /<[a-z0-9._%+-]+@(example\.com)>/i.test(message.from) &&
-    !/noreply|no-reply|newsletter|digest|notify|sales@|billing@/i.test(
-      message.from,
-    )
-  ) {
-    return "Personal";
-  }
+  // Promotions / Social: non-delete mail stays in Other for the bulk-review view.
   return "Other";
 }
 
@@ -195,6 +200,7 @@ export function createTriageTools(
   config: AppConfig,
   llm: LlmClient,
 ) {
+  const categoryStore = createCategoryStore(config);
   type FeedbackVote = "up" | "down";
 
   function emit(
@@ -360,9 +366,10 @@ export function createTriageTools(
     query?: string;
     lookbackDays?: number;
     scope?: MailScope;
+    perTabLimit?: number;
   }> = {
     name: "list_inbox",
-    description: "List recent messages (read-only).",
+    description: "List recent messages by Gmail tab (read-only).",
     effect: "read",
     needsApproval: false,
     async execute(input) {
@@ -374,6 +381,7 @@ export function createTriageTools(
         query: input.query,
         lookbackDays: input.lookbackDays ?? config.MAIL_LOOKBACK_DAYS,
         scope: input.scope ?? config.MAIL_SCOPE,
+        perTabLimit: input.perTabLimit ?? config.MAIL_PER_TAB_LIMIT,
       });
       return { ok: true, effect: "read", data: { mailbox, messages } };
     },
@@ -439,9 +447,9 @@ export function createTriageTools(
 
     emit(onStage, {
       label:
-        scope === "promotions"
-          ? `Fetching Promotions (${lookbackDays}d)…`
-          : `Fetching inbox (${lookbackDays}d)…`,
+        scope === "all"
+          ? `Scanning Gmail tabs (${lookbackDays}d, ≤${config.MAIL_PER_TAB_LIMIT}/tab)…`
+          : `Fetching Gmail ${scope} (${lookbackDays}d)…`,
       phase: "fetch",
       current: 0,
       total: 0,
@@ -454,6 +462,8 @@ export function createTriageTools(
       limit: fetchLimit,
       lookbackDays,
       scope,
+      perTabLimit:
+        scope === "all" ? config.MAIL_PER_TAB_LIMIT : fetchLimit,
     });
     if (!listed.ok) {
       throw new Error(listed.error || "list_inbox failed");
@@ -607,17 +617,11 @@ export function createTriageTools(
       }
     }
 
-    const categories: Record<TriageCardCategory, string[]> = {
-      Personal: [],
-      Receipts: [],
-      Promotions: [],
-      Updates: [],
-      Other: [],
-      Delete: [],
-    };
+    const categories = emptyBoardCategories();
     for (const m of messages) {
       const category = categoryById[m.id] ?? categorizeMessage(m);
       const line = `${m.subject} — ${m.from}`.slice(0, 120);
+      if (!categories[category]) categories[category] = [];
       categories[category].push(line);
     }
 
@@ -678,6 +682,9 @@ export function createTriageTools(
           ``,
           `Few-shot sender corrections:`,
           `${fewShotText}`,
+          ``,
+          `Custom categories (for future labeling; do not invent deletes):`,
+          categoryStore.promptBlock(),
         ].join("\n"),
       );
 
@@ -829,6 +836,7 @@ export function createTriageTools(
       cards,
     });
 
+    const model = categoryStore.getModel();
     return {
       mailbox,
       headline,
@@ -839,6 +847,12 @@ export function createTriageTools(
       source: mail.get(mailbox).label,
       usedFallback,
       cards,
+      scope,
+      tabCounts: tabCountsFromCards(cards),
+      categoryModel: {
+        builtin: model.builtin,
+        custom: model.custom.map((c) => ({ id: c.id, name: c.name })),
+      },
     };
   }
 
@@ -854,6 +868,8 @@ export function createTriageTools(
     mailMode: string;
     fixtureSetVersion: string | null;
     fetchedCount: number;
+    scope?: MailScope;
+    tabCounts?: Partial<Record<GmailTab, number>>;
   };
 
   function boardMeta() {
@@ -873,6 +889,8 @@ export function createTriageTools(
       source: result.source,
       cards: result.cards,
       fetchedCount: result.cards.length,
+      scope: result.scope,
+      tabCounts: result.tabCounts,
       ...boardMeta(),
     };
     try {
@@ -1044,6 +1062,9 @@ export function createTriageTools(
     recordFeedback,
     getLatestBoard,
     saveLatestBoardCards,
+    getCategoryModel: categoryStore.getModel,
+    upsertCustomCategory: categoryStore.upsertCustom,
+    removeCustomCategory: categoryStore.removeCustom,
     runTool,
   };
 }

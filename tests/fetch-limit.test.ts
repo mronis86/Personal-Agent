@@ -14,10 +14,10 @@ import {
 } from "../src/mail/fixtures.js";
 
 describe("fetch limit vs LLM batch size", () => {
-  it("fixture provider always returns the full sample set", async () => {
+  it("fixture provider always returns the full sample set for scope=all", async () => {
     const gmail = createFixtureProvider("gmail");
-    const tiny = await gmail.listMessages({ limit: 1 });
-    const huge = await gmail.listMessages({ limit: 999 });
+    const tiny = await gmail.listMessages({ limit: 1, scope: "all" });
+    const huge = await gmail.listMessages({ limit: 999, scope: "all" });
     expect(tiny.length).toBe(FIXTURES.length);
     expect(huge.length).toBe(FIXTURES.length);
   });
@@ -44,9 +44,12 @@ describe("fetch limit vs LLM batch size", () => {
       config,
       createHeuristicLlm(),
     );
-    const result = await triage.triageMailbox("gmail");
+    const result = await triage.triageMailbox("gmail", undefined, {
+      scope: "all",
+    });
     expect(result.cards.length).toBe(FIXTURES.length);
     expect(result.messages.length).toBe(FIXTURES.length);
+    expect(result.scope).toBe("all");
 
     const board = triage.getLatestBoard();
     expect(board?.fetchedCount).toBe(FIXTURES.length);

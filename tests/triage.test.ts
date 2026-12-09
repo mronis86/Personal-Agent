@@ -13,6 +13,7 @@ describe("triage fixture mode", () => {
       LLM_BASE_URL: "http://127.0.0.1:9/v1",
       DATA_DIR: "./data-test",
       MAIL_BATCH_SIZE: "5",
+      MAIL_SCOPE: "primary",
       DIGEST_ENABLED: "false",
     } as NodeJS.ProcessEnv);
     const mail = createMailServices(config);

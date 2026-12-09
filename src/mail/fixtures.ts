@@ -1,6 +1,8 @@
+import { scopeToTab } from "./categories.js";
 import { gmailTabFromLabels } from "./gmail-labels.js";
 import type {
   CleanupSuggestion,
+  GmailTab,
   ListInboxInput,
   MailboxProvider,
   MessageDetail,
@@ -12,7 +14,7 @@ import type {
  * Bump when the fixture set changes so persisted boards from older sample
  * sets are discarded on load.
  */
-export const FIXTURE_SET_VERSION = "fixtures-v2-30";
+export const FIXTURE_SET_VERSION = "fixtures-v3-tabs-30";
 
 /**
  * ~30 diverse fake messages for fixture mode / board demos.
@@ -405,13 +407,65 @@ function matches(message: MessageDetail, query?: string): boolean {
   );
 }
 
+/** Explicit fixture tab map so every sample lands in a Gmail bucket. */
+const FIXTURE_TAB_BY_ID: Record<string, GmailTab> = {
+  msg_fixture_001: "Primary",
+  msg_fixture_002: "Primary",
+  msg_fixture_003: "Primary",
+  msg_fixture_004: "Primary",
+  msg_fixture_005: "Primary", // receipt
+  msg_fixture_006: "Primary",
+  msg_fixture_007: "Primary",
+  msg_fixture_008: "Updates", // bank alert
+  msg_fixture_009: "Primary", // calendar invite
+  msg_fixture_010: "Primary", // recruiter
+  msg_fixture_011: "Primary",
+  msg_fixture_012: "Updates",
+  msg_fixture_013: "Updates",
+  msg_fixture_014: "Updates",
+  msg_fixture_015: "Promotions",
+  msg_fixture_016: "Promotions",
+  msg_fixture_017: "Promotions",
+  msg_fixture_018: "Promotions",
+  msg_fixture_019: "Social",
+  msg_fixture_020: "Promotions",
+  msg_fixture_021: "Promotions",
+  msg_fixture_022: "Promotions",
+  msg_fixture_023: "Promotions",
+  msg_fixture_024: "Promotions",
+  msg_fixture_025: "Primary",
+  msg_fixture_026: "Updates",
+  msg_fixture_027: "Updates",
+  msg_fixture_028: "Updates",
+  msg_fixture_029: "Primary",
+  msg_fixture_030: "Updates",
+};
+
+function ensureCategoryLabel(labels: string[], tab: GmailTab): string[] {
+  const hasCat = labels.some((l) => /CATEGORY_/i.test(l));
+  if (hasCat) return labels;
+  const map: Record<GmailTab, string> = {
+    Primary: "CATEGORY_PERSONAL",
+    Promotions: "CATEGORY_PROMOTIONS",
+    Social: "CATEGORY_SOCIAL",
+    Updates: "CATEGORY_UPDATES",
+    Forums: "CATEGORY_FORUMS",
+  };
+  return [...labels, map[tab]];
+}
+
 function toSummary(m: MessageDetail): MessageSummary {
   const { bodyText: _b, to: _t, ...summary } = m;
-  const gmailTab = summary.gmailTab ?? gmailTabFromLabels(summary.labels);
+  const gmailTab =
+    summary.gmailTab ??
+    FIXTURE_TAB_BY_ID[m.id] ??
+    gmailTabFromLabels(summary.labels) ??
+    "Primary";
+  const labels = ensureCategoryLabel(summary.labels, gmailTab);
   const hasListUnsubscribe =
     summary.hasListUnsubscribe ??
     /unsubscribe/i.test(`${summary.subject} ${summary.snippet} ${m.bodyText}`);
-  return { ...summary, gmailTab, hasListUnsubscribe };
+  return { ...summary, labels, gmailTab, hasListUnsubscribe };
 }
 
 /** Deterministic junk signals (fixture + live heuristic). LLM never invents deletes. */
@@ -438,16 +492,30 @@ export function createFixtureProvider(
         : "Work Outlook (fixture, experimental)",
     phase: mailbox === "gmail" ? "v1" : "experimental",
     async listMessages(input: ListInboxInput): Promise<MessageSummary[]> {
-      // Always return the full fixture set (minus trashed / query misses).
-      // MAIL_BATCH_SIZE / MAIL_FETCH_LIMIT must never shrink the sample board.
-      const scope = input.scope ?? "inbox";
-      return messages
+      // Fixture mode returns the full matching sample set for the selected tab(s).
+      const scope = input.scope ?? "primary";
+      const wanted = scopeToTab(scope);
+      // Fixture samples are small — only honor an explicit perTabLimit.
+      const perTab = Math.max(1, input.perTabLimit ?? 1000);
+      const all = messages
         .filter((m) => !trashed.has(m.id))
         .filter((m) => matches(m, input.query))
-        .map(toSummary)
-        .filter((m) =>
-          scope === "promotions" ? m.gmailTab === "Promotions" : true,
-        );
+        .map(toSummary);
+
+      if (wanted === "all") {
+        const tabs: GmailTab[] = [
+          "Primary",
+          "Promotions",
+          "Social",
+          "Updates",
+        ];
+        const out: MessageSummary[] = [];
+        for (const tab of tabs) {
+          out.push(...all.filter((m) => m.gmailTab === tab).slice(0, perTab));
+        }
+        return out;
+      }
+      return all.filter((m) => m.gmailTab === wanted);
     },
     async getMessage(messageId: string): Promise<MessageDetail | null> {
       if (trashed.has(messageId)) return null;
