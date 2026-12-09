@@ -63,8 +63,8 @@ describe("gmail tab-first triage", () => {
       keywords: ["boarding pass", "itinerary"],
     });
     const model = store.getModel();
-    expect(model.builtin).toContain("Personal");
-    expect(model.custom.some((c) => c.id === "travel")).toBe(true);
+    expect(model.builtinIds).toContain("Personal");
+    expect(model.columns.some((c) => c.id === "travel")).toBe(true);
     expect(store.promptBlock()).toContain("Travel");
   });
 });

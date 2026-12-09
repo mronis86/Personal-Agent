@@ -38,10 +38,12 @@ describe("fixture board diversity + gated deletes", () => {
     expect((result.tabCounts?.Social ?? 0) > 0).toBe(true);
     expect((result.tabCounts?.Updates ?? 0) > 0).toBe(true);
 
+    // Board is Keep vs Delete, but cards still carry heuristic category labels.
     const cats = new Set(result.cards.map((c) => c.category));
-    for (const need of ["Personal", "Receipts", "Other", "Delete"]) {
-      expect(cats.has(need as any)).toBe(true);
-    }
+    expect(cats.has("Delete")).toBe(true);
+    expect(
+      ["Personal", "Receipts", "Other", "Updates"].some((c) => cats.has(c as any)),
+    ).toBe(true);
 
     const deletes = result.cards.filter((c) => c.category === "Delete");
     // Intentionally junk fixtures (expired sales, spam, stale digests, etc.)

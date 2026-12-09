@@ -86,51 +86,33 @@
           </button>
         </nav>
 
+        <section id="latest-digest" class="latest-digest" aria-label="Latest digest">
+          <div class="latest-digest-head">
+            <h2>Latest digest</h2>
+            <span id="digest-when" class="digest-when">No digest yet — run Digest or wait for 8:00.</span>
+          </div>
+          <p id="digest-headline" class="digest-headline"></p>
+          <div id="digest-counts" class="digest-counts"></div>
+          <ul id="digest-important" class="digest-important"></ul>
+        </section>
+
         <div id="layout" class="layout">
-          <div id="board-primary" class="kanban" aria-label="Primary AI board">
-            <section class="column" data-category="Personal">
-              <h3>Important / Personal</h3>
-              <div class="column-cards" id="col-Personal"></div>
-            </section>
-            <section class="column" data-category="Receipts">
-              <h3>Receipts</h3>
-              <div class="column-cards" id="col-Receipts"></div>
-            </section>
-            <section class="column" data-category="Updates">
-              <h3>Updates-ish</h3>
-              <div class="column-cards" id="col-Updates"></div>
-            </section>
-            <section class="column" data-category="Other">
-              <h3>Other</h3>
-              <div class="column-cards" id="col-Other"></div>
-            </section>
-            <section class="column column-delete" data-category="Delete">
+          <div id="board-two" class="kanban kanban-two" aria-label="Keep vs Suggested delete">
+            <section class="column" data-bucket="keep">
               <div class="column-heading">
-                <h3>Suggested delete</h3>
+                <h3>Keep / Review <span class="col-count" id="count-keep">0</span></h3>
+              </div>
+              <p class="column-hint">Not confidently junk — vet with Why, mark important, or move to delete.</p>
+              <div class="column-cards" id="col-Keep"></div>
+            </section>
+            <section class="column column-delete" data-bucket="delete">
+              <div class="column-heading">
+                <h3>Suggested delete <span class="col-count" id="count-delete">0</span></h3>
                 <button id="btn-delete-all" type="button" class="danger" disabled title="Enable ALLOW_WRITE_ACTIONS=true to delete">Delete all 0</button>
               </div>
+              <p class="column-hint">Clear junk/marketing — confirm before Trash (recoverable ~30 days).</p>
               <div class="column-cards" id="col-Delete"></div>
             </section>
-          </div>
-
-          <div id="board-bulk" class="bulk-board" hidden aria-label="Bulk delete review">
-            <div class="bulk-header">
-              <div>
-                <h2 id="bulk-title">Review for bulk delete</h2>
-                <p id="bulk-summary" class="bulk-summary">0 suggested · 0 keep</p>
-              </div>
-              <button id="btn-bulk-delete" type="button" class="danger" disabled>Delete all suggested</button>
-            </div>
-            <div class="bulk-columns">
-              <section class="column column-delete">
-                <h3>Suggested delete</h3>
-                <div class="column-cards" id="col-Bulk-Delete"></div>
-              </section>
-              <section class="column">
-                <h3>Keep / review</h3>
-                <div class="column-cards" id="col-Bulk-Keep"></div>
-              </section>
-            </div>
           </div>
         </div>
 

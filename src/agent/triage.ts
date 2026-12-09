@@ -46,6 +46,8 @@ export type TriageCard = {
   important: boolean;
   deleteReason?: string;
   deleteConfidence?: number;
+  /** Top classification signals for the card "Why" line */
+  whySignals?: string[];
   gmailTab?: string | null;
   gmailLabels?: string[];
   hasListUnsubscribe?: boolean;
@@ -88,10 +90,9 @@ export type TriageResult = {
   usedFallback?: boolean;
   scope?: MailScope;
   tabCounts?: Partial<Record<GmailTab, number>>;
-  categoryModel?: {
-    builtin: string[];
-    custom: { id: string; name: string }[];
-  };
+  categoryModel?: ReturnType<
+    ReturnType<typeof createCategoryStore>["getModel"]
+  >;
 };
 
 const TRIAGE_SYSTEM = [
@@ -115,9 +116,11 @@ const TRIAGE_SYSTEM = [
 
 const DELETE_CONFIDENCE_MIN = 0.8;
 
-function emptyBoardCategories(): Record<string, string[]> {
+function emptyBoardCategories(
+  columnIds: string[] = [...BUILTIN_BOARD_CATEGORIES],
+): Record<string, string[]> {
   const cats: Record<string, string[]> = {};
-  for (const key of BUILTIN_BOARD_CATEGORIES) cats[key] = [];
+  for (const key of columnIds) cats[key] = [];
   return cats;
 }
 
@@ -132,20 +135,38 @@ function tabCountsFromCards(
   return counts;
 }
 
+const BULK_OR_MARKETING_FROM_RE =
+  /(noreply|no-reply|no_reply|donotreply|do-not-reply|newsletter|digest|notify|notifications?|marketing|promo|offers?|info@|information@|hello@|hi@|team@|news@|mailer|updates@|sales@|billing@|support@)/i;
+
+function looksLikePersonSender(from: string): boolean {
+  return (
+    /<[a-z0-9._%+-]+@/i.test(from) && !BULK_OR_MARKETING_FROM_RE.test(from)
+  );
+}
+
 function categorizeMessage(message: MessageSummary): TriageCardCategory {
   const labels = message.labels.map((l) => l.toUpperCase());
   const tab = message.gmailTab;
+  const blob = `${message.subject} ${message.snippet}`;
+  const promoLanguage =
+    /(sale|% off|\$\d+|last hours?|last chance|shop now|free shipping|deal|flash|coupon)/i.test(
+      blob,
+    );
   // Board categories are AI/user dimensions *inside* a Gmail tab — not Gmail tabs.
+  // Gmail Primary is CATEGORY_PERSONAL in X-GM-LABELS — treat that as tab hint only.
   if (labels.some((l) => l.includes("PURCHASE"))) return "Receipts";
-  if (labels.some((l) => l.includes("PERSONAL"))) return "Personal";
-  if (tab === "Primary") {
-    if (
-      message.unread &&
-      /<[a-z0-9._%+-]+@/i.test(message.from) &&
-      !/noreply|no-reply|newsletter|digest|notify|sales@|billing@/i.test(
-        message.from,
-      )
-    ) {
+  // Marketing/bulk mail (even in Primary) is NOT personal.
+  if (
+    message.hasListUnsubscribe &&
+    (promoLanguage || BULK_OR_MARKETING_FROM_RE.test(message.from))
+  ) {
+    return "Other";
+  }
+  if (promoLanguage && BULK_OR_MARKETING_FROM_RE.test(message.from)) {
+    return "Other";
+  }
+  if (tab === "Primary" || labels.some((l) => l.includes("CATEGORY_PERSONAL"))) {
+    if (message.unread && looksLikePersonSender(message.from)) {
       return "Personal";
     }
     return "Other";
@@ -576,6 +597,14 @@ export function createTriageTools(
         confidence,
       });
 
+      const whySignals =
+        (baseSuggestion.whySignals && baseSuggestion.whySignals.length
+          ? baseSuggestion.whySignals
+          : reason
+            ? [reason.slice(0, 80)]
+            : []
+        ).slice(0, 2);
+
       partialCards.push({
         messageId: m.id,
         from: m.from,
@@ -586,6 +615,7 @@ export function createTriageTools(
         important,
         deleteReason: deleteMetaById[m.id]?.reason,
         deleteConfidence: deleteMetaById[m.id]?.confidence,
+        whySignals,
         gmailTab: m.gmailTab ?? null,
         gmailLabels: displayGmailLabels(m.labels, m.gmailTab),
         hasListUnsubscribe: Boolean(m.hasListUnsubscribe),
@@ -617,12 +647,15 @@ export function createTriageTools(
       }
     }
 
-    const categories = emptyBoardCategories();
+    const columnIds = categoryStore.getModel().columns.map((c) => c.id);
+    const categories = emptyBoardCategories(columnIds);
     for (const m of messages) {
-      const category = categoryById[m.id] ?? categorizeMessage(m);
+      let category = categoryById[m.id] ?? categorizeMessage(m);
+      if (!categories[category]) category = "Other";
       const line = `${m.subject} — ${m.from}`.slice(0, 120);
       if (!categories[category]) categories[category] = [];
       categories[category].push(line);
+      categoryById[m.id] = category;
     }
 
     const unread = messages.filter((m) => m.unread).length;
@@ -808,6 +841,16 @@ export function createTriageTools(
     const cards: TriageCard[] = messages.map((m) => {
       const summary = cardSummaries.get(m.id) ?? `${m.snippet}`.slice(0, 120);
       const meta = deleteMetaById[m.id];
+      const base = baseSuggestionsById.get(m.id);
+      const whySignals = (
+        base?.whySignals?.length
+          ? base.whySignals
+          : meta?.reason
+            ? [meta.reason.slice(0, 80)]
+            : base?.reason
+              ? [base.reason.slice(0, 80)]
+              : []
+      ).slice(0, 2);
       return {
         messageId: m.id,
         from: m.from,
@@ -818,6 +861,7 @@ export function createTriageTools(
         important: Boolean(importantById[m.id]),
         deleteReason: meta?.reason,
         deleteConfidence: meta?.confidence,
+        whySignals,
         gmailTab: m.gmailTab ?? null,
         gmailLabels: displayGmailLabels(m.labels, m.gmailTab),
         hasListUnsubscribe: Boolean(m.hasListUnsubscribe),
@@ -849,10 +893,7 @@ export function createTriageTools(
       cards,
       scope,
       tabCounts: tabCountsFromCards(cards),
-      categoryModel: {
-        builtin: model.builtin,
-        custom: model.custom.map((c) => ({ id: c.id, name: c.name })),
-      },
+      categoryModel: model,
     };
   }
 
@@ -1065,6 +1106,7 @@ export function createTriageTools(
     getCategoryModel: categoryStore.getModel,
     upsertCustomCategory: categoryStore.upsertCustom,
     removeCustomCategory: categoryStore.removeCustom,
+    saveColumns: categoryStore.saveColumns,
     runTool,
   };
 }

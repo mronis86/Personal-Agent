@@ -14,7 +14,7 @@ import type {
  * Bump when the fixture set changes so persisted boards from older sample
  * sets are discarded on load.
  */
-export const FIXTURE_SET_VERSION = "fixtures-v3-tabs-30";
+export const FIXTURE_SET_VERSION = "fixtures-v4-primary-promo-31";
 
 /**
  * ~30 diverse fake messages for fixture mode / board demos.
@@ -394,6 +394,22 @@ const FIXTURES: MessageDetail[] = [
     unread: false,
     bodyText: "Recording link for last week's webinar on debugging tips.",
   },
+  // Marketing mail that Gmail mistakenly filed in Primary (Vessi-style).
+  {
+    id: "msg_fixture_031",
+    mailbox: "gmail",
+    from: "Vessi <information@vessi.example.com>",
+    to: ["you@example.com"],
+    subject: "Last hours: Stormburst from $109",
+    receivedAt: "2026-03-07T16:10:00.000Z",
+    snippet: "Last hours to shop Stormburst from $109. Unsubscribe anytime.",
+    labels: ["INBOX", "CATEGORY_PERSONAL", "UNREAD"],
+    unread: true,
+    hasListUnsubscribe: true,
+    gmailTab: "Primary",
+    bodyText:
+      "Last hours to shop Stormburst from $109. List-Unsubscribe present. Marketing blast.",
+  },
 ];
 
 function matches(message: MessageDetail, query?: string): boolean {
@@ -439,6 +455,7 @@ const FIXTURE_TAB_BY_ID: Record<string, GmailTab> = {
   msg_fixture_028: "Updates",
   msg_fixture_029: "Primary",
   msg_fixture_030: "Updates",
+  msg_fixture_031: "Primary",
 };
 
 function ensureCategoryLabel(labels: string[], tab: GmailTab): string[] {
@@ -469,14 +486,23 @@ function toSummary(m: MessageDetail): MessageSummary {
 }
 
 /** Deterministic junk signals (fixture + live heuristic). LLM never invents deletes. */
-const JUNK_RE =
-  /(sale|% off|flash|deal|unsubscribe|promo|spam|win a|you won|free gift|expired|last chance|coupon|newsletter digest|notifications|you have \d+ new)/i;
+const PROMO_LANGUAGE_RE =
+  /(sale|% off|\$\d+|last hours?|last chance|ends tonight|shop now|free shipping|deal|flash|coupon|promo|from \$\d+)/i;
 
 const CLEAR_JUNK_RE =
-  /expired|last chance|ends tonight|flash sale|you won|free gift|duplicate digest|stale|old newsletter|coupon storm|old social|notifications digest|you have \d+ new notification/i;
+  /expired|last chance|last hours?|ends tonight|flash sale|you won|free gift|duplicate digest|stale|old newsletter|coupon storm|old social|notifications digest|you have \d+ new notification|stormburst|from \$\d+/i;
+
+const JUNK_RE =
+  /(sale|% off|flash|deal|unsubscribe|promo|spam|win a|you won|free gift|expired|last chance|last hours?|coupon|newsletter digest|notifications|you have \d+ new|shop now|\$\d+)/i;
+
+const BULK_SENDER_RE =
+  /(noreply|no-reply|no_reply|donotreply|do-not-reply|newsletter|digest|notify|notifications?|marketing|promo|offers?|info@|information@|hello@|hi@|team@|news@|mailer-|updates@|sales@|billing@)/i;
 
 const PROTECTED_SENDER_RE =
-  /(bank\.example|calendar-notification@example|talent\.example|pharmacy\.example|cloudhost\.example|school\.example)/i;
+  /(bank\.example|calendar-notification@example|talent\.example|pharmacy\.example|cloudhost\.example|school\.example|alerts@bank\.|invite|recruiter|talent\.)/i;
+
+const FIRST_CONTACT_PERSON_RE =
+  /<[a-z0-9._%+-]+@(example\.com)>/i;
 
 export function createFixtureProvider(
   mailbox: "gmail" | "outlook-web" = "gmail",
@@ -557,76 +583,114 @@ export function heuristicCleanup(
   return messages.map((message) => {
     const labels = message.labels.map((l) => l.toUpperCase());
     const blob = `${message.subject} ${message.snippet}`;
-    const protectedSender = PROTECTED_SENDER_RE.test(message.from);
     const tab = message.gmailTab ?? null;
     const hasUnsub = Boolean(message.hasListUnsubscribe);
+    const promoLanguage = PROMO_LANGUAGE_RE.test(blob);
+    const clearJunk = CLEAR_JUNK_RE.test(blob);
+    const bulkSender = BULK_SENDER_RE.test(message.from);
+    const promoLabel = labels.some((l) => l.includes("PROMOTION"));
+    const gmailPromoOrSocial = tab === "Promotions" || tab === "Social";
+    const socialNoise =
+      (tab === "Social" || labels.some((l) => l.includes("SOCIAL"))) &&
+      /notification/i.test(blob);
 
-    // Never suggest delete for personal / receipts / protected senders.
-    // Primary-tab mail is protected unless it is unmistakably clear junk.
-    if (
-      protectedSender ||
-      labels.some((l) => l.includes("PERSONAL")) ||
-      labels.some((l) => l.includes("PURCHASE")) ||
-      (tab === "Primary" && !CLEAR_JUNK_RE.test(blob))
-    ) {
-      if (labels.some((l) => l.includes("PURCHASE"))) {
+    const why: string[] = [];
+    if (hasUnsub) why.push("Has unsubscribe header");
+    if (promoLanguage) why.push("Sale/promo language");
+    if (bulkSender) why.push("Bulk sender");
+    if (clearJunk) why.push("Clear junk phrasing");
+    if (gmailPromoOrSocial) why.push(`Gmail ${tab} tab`);
+    if (promoLabel) why.push("Promo label");
+    if (socialNoise) why.push("Social notification");
+    if (tab === "Primary") why.push("Gmail Primary (weak hint)");
+
+    const isReceipt = labels.some((l) => l.includes("PURCHASE"));
+    // NOTE: Gmail's Primary tab is exposed as CATEGORY_PERSONAL — that is NOT a protect signal.
+    const isUserPersonalLabel = labels.some(
+      (l) =>
+        (l === "PERSONAL" || l.endsWith("/PERSONAL")) &&
+        !l.includes("CATEGORY_PERSONAL"),
+    );
+    const protectedSender = PROTECTED_SENDER_RE.test(message.from);
+    const firstContactPerson =
+      FIRST_CONTACT_PERSON_RE.test(message.from) &&
+      !bulkSender &&
+      !hasUnsub &&
+      !promoLanguage;
+
+    // Hard protections — never delete (Gmail Primary / CATEGORY_PERSONAL is NOT a protection).
+    if (isReceipt || isUserPersonalLabel || protectedSender || firstContactPerson) {
+      const protectWhy = [
+        isReceipt ? "Receipt/purchase" : null,
+        isUserPersonalLabel ? "User personal label" : null,
+        protectedSender ? "Protected sender" : null,
+        firstContactPerson ? "First-contact person" : null,
+      ].filter(Boolean) as string[];
+      if (isReceipt) {
         return {
           messageId: message.id,
           action: "label" as const,
           proposedLabel: "Receipts",
           reason: "Purchase receipt; keep under a receipts label.",
           confidence: 0.9,
+          whySignals: protectWhy.slice(0, 2),
         };
       }
       return {
         messageId: message.id,
         action: "keep" as const,
-        reason: "Looks personal, financial, or otherwise protected — keep.",
+        reason: "Protected (personal/receipt/bank/calendar/first-contact) — keep.",
         confidence: 0.92,
+        whySignals: protectWhy.slice(0, 2),
       };
     }
 
-    const socialNoise =
-      (tab === "Social" || labels.some((l) => l.includes("SOCIAL"))) &&
-      /notification/i.test(blob);
+    // Marketing in any tab (including Primary): Unsub + promo/bulk → Suggested delete.
+    const marketingSignals =
+      (hasUnsub && (promoLanguage || bulkSender || clearJunk)) ||
+      (promoLanguage && bulkSender) ||
+      clearJunk ||
+      socialNoise ||
+      ((promoLabel || gmailPromoOrSocial) &&
+        (hasUnsub || promoLanguage || clearJunk));
 
-    const gmailPromoOrSocial = tab === "Promotions" || tab === "Social";
-    const promoLabel = labels.some((l) => l.includes("PROMOTION"));
-
-    if (promoLabel || gmailPromoOrSocial || socialNoise || JUNK_RE.test(blob)) {
-      const clearJunk = CLEAR_JUNK_RE.test(blob) || socialNoise;
+    if (marketingSignals || promoLabel || gmailPromoOrSocial || JUNK_RE.test(blob)) {
       let confidence = 0.68;
       let reason = "Soft promo — review before delete.";
 
-      if (clearJunk) {
+      if (hasUnsub && (promoLanguage || bulkSender || clearJunk)) {
+        confidence = 0.9;
+        reason =
+          "List-Unsubscribe + promo/bulk signals — Suggested delete (heuristic; Gmail Primary is only a weak hint).";
+      } else if (clearJunk || socialNoise) {
         confidence = 0.93;
         reason =
           "Expired promo / spam-like / stale notification junk — Suggested delete (heuristic).";
+      } else if (promoLanguage && bulkSender) {
+        confidence = 0.88;
+        reason = "Bulk sender with sale language — Suggested delete (heuristic).";
       } else if (gmailPromoOrSocial && hasUnsub) {
-        // Strong live-Gmail signal: Promotions/Social tab + List-Unsubscribe.
         confidence = 0.88;
         reason = `Gmail ${tab} tab with List-Unsubscribe — delete candidate (heuristic).`;
       } else if (
         (gmailPromoOrSocial || promoLabel) &&
-        /sale|% off|unsubscribe|flash|deal/i.test(blob)
+        (promoLanguage || hasUnsub)
       ) {
         confidence = 0.86;
         reason = "Promotional junk with low personal value.";
-      } else if (hasUnsub && (promoLabel || gmailPromoOrSocial)) {
-        confidence = 0.82;
-        reason = "Promo/Social + List-Unsubscribe — delete candidate.";
       } else if (gmailPromoOrSocial) {
-        // Lean toward delete but stay below auto-Suggested-delete without stronger signals.
         confidence = 0.74;
         reason = `Gmail ${tab} tab — delete-leaning; review before trash.`;
       }
 
+      const topWhy = why.filter((w) => !w.includes("weak hint")).slice(0, 2);
       if (confidence >= 0.8) {
         return {
           messageId: message.id,
           action: "delete" as const,
           reason,
           confidence,
+          whySignals: topWhy.length ? topWhy : why.slice(0, 2),
         };
       }
       return {
@@ -634,6 +698,7 @@ export function heuristicCleanup(
         action: "unsubscribe" as const,
         reason,
         confidence: Math.min(confidence, 0.72),
+        whySignals: topWhy.length ? topWhy : why.slice(0, 2),
       };
     }
 
@@ -646,6 +711,7 @@ export function heuristicCleanup(
         action: "archive" as const,
         reason: "Already-read update; candidate for archive later.",
         confidence: 0.6,
+        whySignals: ["Read update"],
       };
     }
 
@@ -655,6 +721,7 @@ export function heuristicCleanup(
         action: "archive" as const,
         reason: "Already read; leave for later cleanup.",
         confidence: 0.55,
+        whySignals: ["Already read"],
       };
     }
 
@@ -663,6 +730,10 @@ export function heuristicCleanup(
       action: "keep" as const,
       reason: "Looks personal or actionable; leave in inbox for now.",
       confidence: 0.7,
+      whySignals:
+        tab === "Primary"
+          ? ["Gmail Primary", "No promo/unsub signals"]
+          : ["No promo/unsub signals"],
     };
   });
 }

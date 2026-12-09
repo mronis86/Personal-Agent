@@ -46,10 +46,10 @@ sudo docker compose up -d --build
    If you see **imap_disabled**: turn IMAP on in Gmail settings (step 3).
 
 2. Keep `ALLOW_WRITE_ACTIONS=false` and triage **Primary** (default), last **14** days.  
-   Primary shows the AI kanban (Personal / Receipts / Updates-ish / Other / Suggested delete).
+   Each Gmail tab board has two columns: **Keep / Review** and **Suggested delete**.
 
 3. Bonus cleanup: switch scope to **Promotions**, **Social**, or **Updates**, or use **All tabs**  
-   (limited per tab). Those buckets open a bulk-delete review view.
+   (limited per tab). Use the Gmail tab bar to review each bucket.
 
 4. When ready for Trash moves (still recoverable ~30 days, never expunge):
 
@@ -75,7 +75,7 @@ Restart, delete with confirmation. Undo if needed. Gmail Trash retains mail ~30 
 - Read/unread flags and date
 - Scope: INBOX (default) or Promotions-only; lookback days; fetch limit
 
-Promotions/Social tabs lean toward Suggested delete, with the same protections for personal / receipts / important senders / Primary (unless clear junk).
+Promotions/Social tabs lean toward Suggested delete. Protections (never auto-delete): personal people, receipts, bank, calendar, first-contact — Gmail Primary / `CATEGORY_PERSONAL` is only a weak hint, not a protect.
 
 ## Notes
 

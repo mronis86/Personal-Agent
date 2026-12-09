@@ -444,6 +444,38 @@ export function createAppServer(opts: {
           return;
         }
 
+        if (req.method === "PUT" && path === "/api/categories") {
+          const raw = await readBody(req);
+          const body = JSON.parse(raw || "{}") as {
+            columns?: {
+              id: string;
+              name: string;
+              description?: string;
+              order?: number;
+              hidden?: boolean;
+              builtin?: boolean;
+              keywords?: string[];
+            }[];
+          };
+          if (!Array.isArray(body.columns)) {
+            sendJson(res, 400, { error: "columns array required" });
+            return;
+          }
+          const model = triage.saveColumns(
+            body.columns.map((c, i) => ({
+              id: c.id,
+              name: c.name || c.id,
+              description: c.description || "",
+              order: c.order ?? i,
+              hidden: Boolean(c.hidden),
+              builtin: Boolean(c.builtin),
+              keywords: c.keywords || [],
+            })),
+          );
+          sendJson(res, 200, model);
+          return;
+        }
+
         if (req.method === "POST" && path === "/api/triage") {
           const raw = await readBody(req);
           const body = JSON.parse(raw || "{}") as {
@@ -528,13 +560,21 @@ export function createAppServer(opts: {
           return;
         }
 
+        if (req.method === "GET" && path === "/api/digest/latest") {
+          sendJson(res, 200, {
+            summary: digest.getLatest(),
+          });
+          return;
+        }
+
         if (req.method === "POST" && path === "/api/digest/run") {
-          const text = await digest.runNow();
+          const out = await digest.runNow();
           const board = triage.getLatestBoard();
           sendJson(res, 200, {
             ok: true,
-            digest: text,
-            cards: board?.cards || [],
+            digest: out.text,
+            summary: out.summary,
+            cards: out.cards.length ? out.cards : board?.cards || [],
           });
           return;
         }
@@ -558,13 +598,18 @@ export function createAppServer(opts: {
                 total: 0,
                 percent: 0,
               });
-              const text = await digest.runNow((s) => applyProgress(taskId, s));
+              const out = await digest.runNow((s) => applyProgress(taskId, s));
               const board = triage.getLatestBoard();
               const t = tasks.get(taskId);
               if (!t) return;
               t.done = true;
-              t.result = { ok: true, digest: text, cards: board?.cards || [] };
-              t.cards = board?.cards || [];
+              t.result = {
+                ok: true,
+                digest: out.text,
+                summary: out.summary,
+                cards: out.cards.length ? out.cards : board?.cards || [],
+              };
+              t.cards = out.cards.length ? out.cards : board?.cards || [];
               t.updatedAt = Date.now();
             } catch (err) {
               const t = tasks.get(taskId);

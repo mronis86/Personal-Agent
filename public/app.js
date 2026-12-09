@@ -13,15 +13,10 @@ const digestBtn = document.getElementById("btn-digest");
 const testGmailBtn = document.getElementById("btn-test-gmail");
 const undoBtn = document.getElementById("btn-undo");
 const deleteAllBtn = document.getElementById("btn-delete-all");
-const bulkDeleteBtn = document.getElementById("btn-bulk-delete");
 const mailLookbackEl = document.getElementById("mail-lookback");
 const mailFetchLimitEl = document.getElementById("mail-fetch-limit");
 const mailScopeSeg = document.getElementById("mail-scope-seg");
 const connStatusEl = document.getElementById("conn-status");
-const boardPrimary = document.getElementById("board-primary");
-const boardBulk = document.getElementById("board-bulk");
-const bulkTitle = document.getElementById("bulk-title");
-const bulkSummary = document.getElementById("bulk-summary");
 const gmailTabBar = document.getElementById("gmail-tab-bar");
 const deleteConfirm = document.getElementById("delete-confirm");
 const deleteConfirmSummary = document.getElementById("delete-confirm-summary");
@@ -272,11 +267,11 @@ function updateDeleteAllButton() {
   const n = document.querySelectorAll("#col-Delete .card").length;
   deleteAllBtn.textContent = `Delete all ${n}`;
   deleteAllBtn.disabled = !allowWriteActions || n === 0;
-  const bulkN = document.querySelectorAll("#col-Bulk-Delete .card").length;
-  if (bulkDeleteBtn) {
-    bulkDeleteBtn.textContent = `Delete all suggested (${bulkN})`;
-    bulkDeleteBtn.disabled = !allowWriteActions || bulkN === 0;
-  }
+  const keepN = document.querySelectorAll("#col-Keep .card").length;
+  const keepCount = document.getElementById("count-keep");
+  const delCount = document.getElementById("count-delete");
+  if (keepCount) keepCount.textContent = String(keepN);
+  if (delCount) delCount.textContent = String(n);
 }
 
 function updateUndoButton(available) {
@@ -375,6 +370,57 @@ async function refreshStatus(fetchedOverride) {
   else setConnStatus(null);
 }
 
+function renderDigestSummary(summary) {
+  const whenEl = document.getElementById("digest-when");
+  const headlineEl = document.getElementById("digest-headline");
+  const countsEl = document.getElementById("digest-counts");
+  const importantEl = document.getElementById("digest-important");
+  if (!whenEl || !headlineEl || !countsEl || !importantEl) return;
+  if (!summary) {
+    whenEl.textContent = "No digest yet — run Digest or wait for 8:00.";
+    headlineEl.textContent = "";
+    countsEl.textContent = "";
+    importantEl.innerHTML = "";
+    return;
+  }
+  const when = summary.savedAt
+    ? new Date(summary.savedAt).toLocaleString()
+    : "";
+  whenEl.textContent = when ? `Saved ${when}` : "Latest digest";
+  headlineEl.textContent = summary.headline || "";
+  const bits = [];
+  bits.push(`Fetched ${summary.fetchedCount ?? 0}`);
+  bits.push(`Suggested delete ${summary.deleteCount ?? 0}`);
+  for (const [tab, n] of Object.entries(summary.tabCounts || {})) {
+    bits.push(`${tab} ${n}`);
+  }
+  for (const [cat, n] of Object.entries(summary.categoryCounts || {})) {
+    if (cat === "Delete") continue;
+    bits.push(`${cat} ${n}`);
+  }
+  countsEl.innerHTML = bits
+    .map((b) => `<span>${escapeHtml(b)}</span>`)
+    .join("");
+  importantEl.innerHTML = (summary.important || [])
+    .slice(0, 6)
+    .map(
+      (it) =>
+        `<li><strong>${escapeHtml(it.category)}</strong> — ${escapeHtml(
+          it.subject,
+        )} <em>(${escapeHtml(it.from)})</em></li>`,
+    )
+    .join("");
+}
+
+async function loadLatestDigest() {
+  try {
+    const res = await api("/api/digest/latest");
+    renderDigestSummary(res.summary || null);
+  } catch {
+    renderDigestSummary(null);
+  }
+}
+
 async function loadPersistedBoard() {
   try {
     const board = await api("/api/board");
@@ -411,7 +457,8 @@ loginForm.addEventListener("submit", async (e) => {
     setChatOpen(false);
     await refreshStatus();
     await loadPersistedBoard();
-    append("system", "Unlocked. Triage, digest, or ask chat to summarize — cards fill the board.");
+    await loadLatestDigest();
+    append("system", "Unlocked. Use Test Gmail, Triage (Primary by default), or Digest. Cards fill the board; Latest digest shows below the toolbar.");
   } catch (err) {
     loginError.hidden = false;
     loginError.textContent = String(err.message || err);
@@ -450,49 +497,22 @@ function escapeHtml(s) {
     .replaceAll("'", "&#039;");
 }
 
-const CARD_CATEGORY_ORDER = [
-  "Personal",
-  "Receipts",
-  "Updates",
-  "Other",
-  "Delete",
-];
-
 const GMAIL_BOARD_TABS = ["Primary", "Promotions", "Social", "Updates"];
 
-function actionLabel(action) {
-  switch (action) {
-    case "keep":
-      return "Keep";
-    case "label":
-      return "Label";
-    case "archive":
-      return "Archive";
-    case "unsubscribe":
-      return "Unsubscribe";
-    case "delete":
-      return "Delete";
-    default:
-      return action;
-  }
-}
-
 function categoryLabel(k) {
-  if (k === "Personal") return "Important / Personal";
-  if (k === "Delete") return "Suggested delete";
-  if (k === "Updates") return "Updates-ish";
-  if (k === "Promotions") return "Other";
-  return k;
-}
-
-function normalizeCategory(cat) {
-  if (cat === "Promotions") return "Other";
-  if (CARD_CATEGORY_ORDER.includes(cat)) return cat;
-  return "Other";
+  if (k === "Personal") return "Personal";
+  if (k === "Delete") return "Junk";
+  if (k === "Updates") return "Updates";
+  if (k === "Promotions") return "Promo";
+  return k || "Other";
 }
 
 function actionBadgeClass(action) {
   return `badge-action-${action}`;
+}
+
+function isDeleteCard(card) {
+  return card.category === "Delete" || card.action === "delete";
 }
 
 function createCardElement(card) {
@@ -502,62 +522,52 @@ function createCardElement(card) {
   el.dataset.sender = card.from;
   el.dataset.originalCategory = card.category;
   el.dataset.originalAction = card.action;
+  el.dataset.bucket = isDeleteCard(card) ? "delete" : "keep";
 
   const importantInitial = Boolean(card.important);
   const summary = card.summary ?? "";
-
-  const categoryOptions = CARD_CATEGORY_ORDER.map((k) => {
-    const selected = k === card.category ? "selected" : "";
-    return `<option value="${k}" ${selected}>${escapeHtml(categoryLabel(k))}</option>`;
-  }).join("");
-
-  const actionOptions = ["keep", "label", "archive", "unsubscribe", "delete"].map((a) => {
-    const selected = a === card.action ? "selected" : "";
-    return `<option value="${a}" ${selected}>${escapeHtml(actionLabel(a))}</option>`;
-  }).join("");
-
   const conf =
     typeof card.deleteConfidence === "number"
       ? ` · ${Math.round(card.deleteConfidence * 100)}%`
       : "";
-  const deleteReason = card.deleteReason
-    ? `<div class="delete-reason">${escapeHtml(card.deleteReason)}${escapeHtml(conf)}</div>`
+  const whyLine = Array.isArray(card.whySignals) && card.whySignals.length
+    ? card.whySignals.slice(0, 2).join(", ")
+    : card.deleteReason
+      ? card.deleteReason
+      : "";
+  const whyHtml = whyLine
+    ? `<div class="card-why"><strong>Why:</strong> ${escapeHtml(whyLine)}${escapeHtml(conf)}</div>`
     : "";
 
   const gmailBits = [];
   if (card.gmailTab) gmailBits.push(card.gmailTab);
-  for (const lab of card.gmailLabels || []) {
-    if (!gmailBits.includes(lab)) gmailBits.push(lab);
-  }
-  const gmailBadges = gmailBits.length
-    ? `<div class="gmail-labels">${gmailBits
-        .slice(0, 3)
+  const metaBadges = `
+    <div class="gmail-labels">
+      ${gmailBits
         .map(
           (lab) =>
             `<span class="badge badge-gmail badge-gmail-${escapeHtml(
               String(lab).toLowerCase().replace(/[^a-z0-9]+/g, "-"),
             )}">${escapeHtml(lab)}</span>`,
         )
-        .join("")}${
+        .join("")}
+      <span class="badge badge-category" title="Heuristic category (not a board column)">${escapeHtml(
+        categoryLabel(card.category),
+      )}</span>
+      ${
         card.hasListUnsubscribe
           ? `<span class="badge badge-gmail badge-unsub" title="List-Unsubscribe present">Unsub</span>`
           : ""
-      }${
+      }
+      ${
         card.unread
           ? `<span class="badge badge-gmail badge-unread">Unread</span>`
           : ""
-      }</div>`
-    : card.hasListUnsubscribe || card.unread
-      ? `<div class="gmail-labels">${
-          card.hasListUnsubscribe
-            ? `<span class="badge badge-gmail badge-unsub">Unsub</span>`
-            : ""
-        }${
-          card.unread
-            ? `<span class="badge badge-gmail badge-unread">Unread</span>`
-            : ""
-        }</div>`
-      : "";
+      }
+      <span class="badge badge-important" data-important-badge ${
+        importantInitial ? "" : "hidden"
+      }>Important</span>
+    </div>`;
 
   const writeTip = allowWriteActions
     ? writeDryRun
@@ -565,13 +575,16 @@ function createCardElement(card) {
       : "Move to Gmail Trash (recoverable)"
     : "Set ALLOW_WRITE_ACTIONS=true in .env and restart";
 
-  const deleteActions =
-    card.category === "Delete" || card.action === "delete"
-      ? `<div class="card-delete-actions">
-          <button type="button" class="danger" data-delete-btn ${allowWriteActions ? "" : "disabled"} title="${escapeHtml(writeTip)}">Delete</button>
-          <button type="button" class="secondary" data-keep-btn>Keep</button>
-        </div>`
-      : "";
+  const deleteActions = isDeleteCard(card)
+    ? `<div class="card-delete-actions">
+        <button type="button" class="danger" data-delete-btn ${
+          allowWriteActions ? "" : "disabled"
+        } title="${escapeHtml(writeTip)}">Delete</button>
+        <button type="button" class="secondary" data-keep-btn>Keep</button>
+      </div>`
+    : `<div class="card-delete-actions">
+        <button type="button" class="secondary" data-move-delete-btn title="Move to Suggested delete for training">Move to delete</button>
+      </div>`;
 
   el.innerHTML = `
     <div class="card-top">
@@ -580,59 +593,32 @@ function createCardElement(card) {
         <div class="card-subject">${escapeHtml(card.subject)}</div>
       </div>
       <div class="badges">
-        <span class="badge ${escapeHtml(actionBadgeClass(card.action))}" data-action-badge>${escapeHtml(
-          actionLabel(card.action),
+        <span class="badge ${escapeHtml(
+          actionBadgeClass(card.action),
+        )}" data-action-badge>${escapeHtml(
+          isDeleteCard(card) ? "Delete" : "Keep",
         )}</span>
-        <span class="badge badge-important" data-important-badge ${importantInitial ? "" : "hidden"}>Important</span>
       </div>
     </div>
-
-    ${gmailBadges}
+    ${metaBadges}
+    ${whyHtml}
     <div class="card-summary">${escapeHtml(summary)}</div>
-    ${deleteReason}
     ${deleteActions}
-
     <div class="feedback">
       <div class="thumb-row">
         <button type="button" class="thumb-btn" data-vote="up">Thumbs up</button>
         <button type="button" class="thumb-btn" data-vote="down">Thumbs down</button>
       </div>
-      <div class="controls-row">
-        <label style="display:flex; gap:0.25rem; align-items:center;">
-          Category
-          <select class="category-select">
-            ${categoryOptions}
-          </select>
-        </label>
-        <label style="display:flex; gap:0.25rem; align-items:center;">
-          Action
-          <select class="action-select">
-            ${actionOptions}
-          </select>
-        </label>
-        <label style="display:flex; gap:0.35rem; align-items:center;">
-          <input class="important-toggle" type="checkbox" ${importantInitial ? "checked" : ""} />
-          Important
-        </label>
-      </div>
+      <label class="important-row">
+        <input class="important-toggle" type="checkbox" ${
+          importantInitial ? "checked" : ""
+        } />
+        Mark important
+      </label>
     </div>
   `;
 
   return el;
-}
-
-function updateCardBadges(cardEl) {
-  const actionSel = cardEl.querySelector(".action-select");
-  const importantToggle = cardEl.querySelector(".important-toggle");
-  const actionBadge = cardEl.querySelector("[data-action-badge]");
-  const importantBadge = cardEl.querySelector("[data-important-badge]");
-  if (!actionSel || !actionBadge || !importantToggle || !importantBadge) return;
-
-  const action = actionSel.value;
-  actionBadge.className = `badge ${actionBadgeClass(action)}`;
-  actionBadge.textContent = actionLabel(action);
-
-  importantBadge.hidden = !importantToggle.checked;
 }
 
 function ensureEmptyPlaceholders(ids) {
@@ -677,45 +663,18 @@ function renderBoard(cards) {
     (c) => (c.gmailTab || "Primary") === activeBoardTab,
   );
 
-  const isPrimary = activeBoardTab === "Primary";
-  boardPrimary.hidden = !isPrimary;
-  boardBulk.hidden = isPrimary;
+  const keepCol = document.getElementById("col-Keep");
+  const delCol = document.getElementById("col-Delete");
+  if (keepCol) keepCol.textContent = "";
+  if (delCol) delCol.textContent = "";
 
-  if (isPrimary) {
-    for (const cat of CARD_CATEGORY_ORDER) {
-      const col = document.getElementById(`col-${cat}`);
-      if (col) col.textContent = "";
-    }
-    for (const card of tabCards) {
-      const cat = normalizeCategory(card.category);
-      const col = document.getElementById(`col-${cat}`);
-      if (!col) continue;
-      col.appendChild(createCardElement({ ...card, category: cat }));
-    }
-    ensureEmptyPlaceholders(CARD_CATEGORY_ORDER.map((c) => `col-${c}`));
-    updateDeleteAllButton();
-  } else {
-    const delCol = document.getElementById("col-Bulk-Delete");
-    const keepCol = document.getElementById("col-Bulk-Keep");
-    if (delCol) delCol.textContent = "";
-    if (keepCol) keepCol.textContent = "";
-    let delN = 0;
-    let keepN = 0;
-    for (const card of tabCards) {
-      const isDel = card.category === "Delete" || card.action === "delete";
-      const col = isDel ? delCol : keepCol;
-      if (!col) continue;
-      if (isDel) delN += 1;
-      else keepN += 1;
-      col.appendChild(createCardElement(card));
-    }
-    bulkTitle.textContent = `${activeBoardTab} — review for bulk delete`;
-    bulkSummary.textContent = `${delN} suggested · ${keepN} keep/review`;
-    bulkDeleteBtn.textContent = `Delete all suggested (${delN})`;
-    bulkDeleteBtn.disabled = !allowWriteActions || delN === 0;
-    ensureEmptyPlaceholders(["col-Bulk-Delete", "col-Bulk-Keep"]);
-    updateDeleteAllButton();
+  for (const card of tabCards) {
+    const col = isDeleteCard(card) ? delCol : keepCol;
+    if (!col) continue;
+    col.appendChild(createCardElement(card));
   }
+  ensureEmptyPlaceholders(["col-Keep", "col-Delete"]);
+  updateDeleteAllButton();
   syncWriteUi();
 }
 
@@ -725,14 +684,30 @@ boardEl.addEventListener("change", async (e) => {
   const cardEl = target.closest?.(".card");
   if (!cardEl) return;
 
-  if (target.classList.contains("category-select")) {
-    const newCat = target.value;
-    const newCol = document.getElementById(`col-${newCat}`);
-    if (newCol) newCol.appendChild(cardEl);
-    cardEl.dataset.currentCategory = newCat;
-    ensureEmptyPlaceholders();
-  } else if (target.classList.contains("action-select") || target.classList.contains("important-toggle")) {
-    updateCardBadges(cardEl);
+  if (target.classList.contains("important-toggle")) {
+    const importantBadge = cardEl.querySelector("[data-important-badge]");
+    if (importantBadge) importantBadge.hidden = !target.checked;
+    const payload = cardPayload(cardEl);
+    try {
+      await api("/api/feedback", {
+        method: "POST",
+        body: JSON.stringify({
+          ...payload,
+          correctedCategory: payload.originalCategory,
+          correctedAction: payload.originalAction,
+          important: target.checked,
+          vote: "up",
+        }),
+      });
+      append(
+        "system",
+        target.checked
+          ? "Marked important (sender protected from Suggested delete over time)."
+          : "Cleared important flag.",
+      );
+    } catch (err) {
+      append("error", String(err.message || err));
+    }
   }
 });
 
@@ -802,19 +777,52 @@ boardEl.addEventListener("click", async (e) => {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      // Move visually to Other / keep.
-      const other = document.getElementById("col-Other");
-      const catSel = cardEl.querySelector(".category-select");
-      const actSel = cardEl.querySelector(".action-select");
-      if (catSel) catSel.value = "Other";
-      if (actSel) actSel.value = "keep";
-      updateCardBadges(cardEl);
-      cardEl.querySelector(".card-delete-actions")?.remove();
-      cardEl.querySelector(".delete-reason")?.remove();
-      other?.appendChild(cardEl);
-      ensureEmptyPlaceholders();
-      updateDeleteAllButton();
+      const mid = cardEl.dataset.messageId;
+      const idx = allCards.findIndex((c) => c.messageId === mid);
+      if (idx >= 0) {
+        allCards[idx] = {
+          ...allCards[idx],
+          category: "Other",
+          action: "keep",
+          whySignals: ["User kept — trained as not-delete"],
+        };
+      }
+      renderBoard(allCards);
       append("system", `Kept ${escapeHtml(payload.sender)} — trained as not-delete.`);
+    } catch (err) {
+      append("error", String(err.message || err));
+    }
+    return;
+  }
+
+  const moveDeleteBtn = e.target.closest?.("[data-move-delete-btn]");
+  if (moveDeleteBtn) {
+    const cardEl = moveDeleteBtn.closest(".card");
+    if (!cardEl) return;
+    const payload = cardPayload(cardEl);
+    try {
+      await api("/api/feedback", {
+        method: "POST",
+        body: JSON.stringify({
+          ...payload,
+          correctedCategory: "Delete",
+          correctedAction: "delete",
+          vote: "down",
+        }),
+      });
+      const mid = cardEl.dataset.messageId;
+      const idx = allCards.findIndex((c) => c.messageId === mid);
+      if (idx >= 0) {
+        allCards[idx] = {
+          ...allCards[idx],
+          category: "Delete",
+          action: "delete",
+          whySignals: ["User moved to Suggested delete"],
+          deleteReason: "User moved to Suggested delete",
+        };
+      }
+      renderBoard(allCards);
+      append("system", `Moved to Suggested delete — trained for ${escapeHtml(payload.sender)}.`);
     } catch (err) {
       append("error", String(err.message || err));
     }
@@ -840,14 +848,12 @@ boardEl.addEventListener("click", async (e) => {
   const cardEl = btn.closest(".card");
   if (!vote || !cardEl) return;
 
-  const categorySel = cardEl.querySelector(".category-select");
-  const actionSel = cardEl.querySelector(".action-select");
   const importantToggle = cardEl.querySelector(".important-toggle");
-  if (!categorySel || !actionSel || !importantToggle) return;
-
-  const correctedCategory = categorySel.value;
-  const correctedAction = actionSel.value;
-  const important = Boolean(importantToggle.checked);
+  const bucket = cardEl.dataset.bucket;
+  const correctedCategory =
+    bucket === "delete" ? "Delete" : cardEl.dataset.originalCategory || "Other";
+  const correctedAction = bucket === "delete" ? "delete" : "keep";
+  const important = Boolean(importantToggle?.checked);
 
   try {
     await api("/api/feedback", {
@@ -863,7 +869,10 @@ boardEl.addEventListener("click", async (e) => {
         vote,
       }),
     });
-    append("system", `Saved feedback: ${escapeHtml(correctedCategory)} / ${escapeHtml(correctedAction)}`);
+    append(
+      "system",
+      `Saved feedback: ${escapeHtml(correctedCategory)} / ${escapeHtml(correctedAction)}`,
+    );
   } catch (err) {
     append("error", String(err.message || err));
   }
@@ -923,21 +932,6 @@ gmailTabBar.addEventListener("click", (e) => {
   activeBoardTab = btn.dataset.boardTab;
   localStorage.setItem("boardTab", activeBoardTab);
   renderBoard(allCards);
-});
-
-bulkDeleteBtn.addEventListener("click", () => {
-  if (!allowWriteActions) {
-    append(
-      "error",
-      "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.",
-    );
-    return;
-  }
-  const items = [...document.querySelectorAll("#col-Bulk-Delete .card")].map(
-    cardPayload,
-  );
-  if (!items.length) return;
-  openDeleteConfirm(items);
 });
 
 testGmailBtn.addEventListener("click", async () => {
@@ -1010,14 +1004,21 @@ triageBtn.addEventListener("click", async () => {
 });
 
 digestBtn.addEventListener("click", async () => {
-  append("system", "Running morning digest now…");
+  append("system", "Running morning digest now (read-only; refreshes the board)…");
   await runAsyncTask({
     button: digestBtn,
     startPath: "/api/digest/run-async",
     startBody: {},
     onSuccess: (result) => {
       applyBoardFromResult(result);
-      append("digest", result.digest);
+      if (result.summary) renderDigestSummary(result.summary);
+      else void loadLatestDigest();
+      append(
+        "digest",
+        typeof result.digest === "string"
+          ? result.digest.slice(0, 1200)
+          : "Digest complete.",
+      );
     },
   });
 });

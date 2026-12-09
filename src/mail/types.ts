@@ -63,6 +63,8 @@ export type CleanupSuggestion = {
   proposedLabel?: string;
   /** 0–1 confidence when action is delete */
   confidence?: number;
+  /** Short human signals shown as the card "Why" line */
+  whySignals?: string[];
 };
 
 export type TrashMoveResult = {
@@ -119,7 +121,7 @@ export type MailboxProvider = {
   testConnection?: () => Promise<GmailConnectionTestResult>;
 };
 
-/** Built-in AI/kanban categories inside a Gmail tab bucket. */
+/** Built-in AI/kanban category ids inside a Gmail tab bucket. */
 export type BuiltinBoardCategory =
   | "Personal"
   | "Receipts"
@@ -127,16 +129,25 @@ export type BuiltinBoardCategory =
   | "Other"
   | "Delete";
 
-export type CustomCategory = {
+/** One kanban column — builtins + user-defined. Stored in custom-categories.json. */
+export type BoardColumn = {
   id: string;
   name: string;
-  description?: string;
+  description: string;
+  order: number;
+  hidden?: boolean;
+  builtin?: boolean;
   /** Optional keyword hints for heuristics / few-shot prompts */
   keywords?: string[];
-  createdAt: string;
+  createdAt?: string;
 };
 
+/** @deprecated prefer BoardColumn; kept for older call sites */
+export type CustomCategory = BoardColumn;
+
 export type CategoryModel = {
-  builtin: BuiltinBoardCategory[];
-  custom: CustomCategory[];
+  columns: BoardColumn[];
+  /** Visible columns in display order */
+  visible: BoardColumn[];
+  builtinIds: BuiltinBoardCategory[];
 };
