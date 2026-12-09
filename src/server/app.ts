@@ -9,6 +9,7 @@ import { join, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AppConfig } from "../config.js";
 import { publicConfig } from "../config.js";
+import { FIXTURES, FIXTURE_SET_VERSION } from "../mail/fixtures.js";
 import type { TriageTools } from "../agent/triage.js";
 import type { DigestScheduler } from "../digest/scheduler.js";
 import type { MailServices } from "../mail/index.js";
@@ -152,8 +153,14 @@ export function createAppServer(opts: {
         if (!requireAuth(req, res, url)) return;
 
         if (req.method === "GET" && path === "/api/status") {
+          const board = triage.getLatestBoard();
           sendJson(res, 200, {
             ...publicConfig(config),
+            fixtureCount:
+              config.MAIL_MODE === "fixture" ? FIXTURES.length : undefined,
+            fixtureSetVersion:
+              config.MAIL_MODE === "fixture" ? FIXTURE_SET_VERSION : null,
+            fetchedCount: board?.fetchedCount ?? board?.cards?.length ?? 0,
             mailboxes: mail.listAvailable().map((m) => ({
               id: m.id,
               label: m.label,
@@ -232,10 +239,18 @@ export function createAppServer(opts: {
         if (req.method === "GET" && path === "/api/board") {
           const board = triage.getLatestBoard();
           sendJson(res, 200, {
-            ...(board || { cards: [], savedAt: null }),
+            ...(board || {
+              cards: [],
+              savedAt: null,
+              fetchedCount: 0,
+              mailMode: config.MAIL_MODE,
+              fixtureSetVersion: null,
+            }),
             allowWriteActions: config.ALLOW_WRITE_ACTIONS,
             writeDryRun: config.WRITE_DRY_RUN,
             undoAvailable: Boolean(actions.getUndoBatch()?.items?.length),
+            mailFetchLimit: config.MAIL_FETCH_LIMIT,
+            mailBatchSize: config.MAIL_BATCH_SIZE,
           });
           return;
         }

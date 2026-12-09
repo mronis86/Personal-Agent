@@ -29,8 +29,11 @@ const schema = z.object({
   LLM_MAX_TOKENS: z.coerce.number().int().min(64).max(2048).default(400),
   LLM_MAX_INPUT_CHARS: z.coerce.number().int().min(500).max(20_000).default(3500),
 
-  // Low-memory processing on a slow laptop
-  MAIL_BATCH_SIZE: z.coerce.number().int().min(1).max(50).default(30),
+  // Low-memory LLM chunk size (how many messages per model call). Does NOT cap fetch.
+  MAIL_BATCH_SIZE: z.coerce.number().int().min(1).max(50).default(5),
+  // How many messages to pull from a live mailbox for triage/digest.
+  // Fixture mode ignores this and always loads the full sample set.
+  MAIL_FETCH_LIMIT: z.coerce.number().int().min(1).max(100).default(50),
   MAIL_FETCH_DELAY_MS: z.coerce.number().int().min(0).default(250),
 
   GMAIL_USER: z.string().optional().default(""),
@@ -102,6 +105,7 @@ export function publicConfig(config: AppConfig) {
     llmLocal: isLocalLlm(config),
     llmTimeoutMs: config.LLM_TIMEOUT_MS,
     mailBatchSize: config.MAIL_BATCH_SIZE,
+    mailFetchLimit: config.MAIL_FETCH_LIMIT,
     gmailConfigured: Boolean(config.GMAIL_USER && config.GMAIL_APP_PASSWORD),
     gmailUserSet: Boolean(config.GMAIL_USER),
     allowWriteActions: config.ALLOW_WRITE_ACTIONS,
@@ -111,4 +115,12 @@ export function publicConfig(config: AppConfig) {
     enableOutlookVnc: config.ENABLE_OUTLOOK_VNC,
     novncPort: config.NOVNC_PORT,
   };
+}
+
+/** Live mailbox fetch cap. Fixture mode callers should ignore this and load all samples. */
+export function resolveMailFetchLimit(config: AppConfig): number {
+  if (config.MAIL_MODE === "fixture") {
+    return 1000;
+  }
+  return Math.min(100, Math.max(1, config.MAIL_FETCH_LIMIT));
 }

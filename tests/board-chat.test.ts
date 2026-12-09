@@ -17,7 +17,7 @@ describe("board is source of truth", () => {
       LLM_BASE_URL: "http://127.0.0.1:9/v1",
       DATA_DIR: dataDir,
       DIGEST_ENABLED: "false",
-      MAIL_BATCH_SIZE: "30",
+      MAIL_BATCH_SIZE: "5",
     } as NodeJS.ProcessEnv);
 
     const mail = createMailServices(config);

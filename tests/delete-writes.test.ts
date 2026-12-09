@@ -21,7 +21,8 @@ describe("fixture board diversity + gated deletes", () => {
       LLM_BASE_URL: "http://127.0.0.1:9/v1",
       DATA_DIR: dataDir,
       DIGEST_ENABLED: "false",
-      MAIL_BATCH_SIZE: "30",
+      MAIL_BATCH_SIZE: "5",
+      MAIL_FETCH_LIMIT: "5",
       ALLOW_WRITE_ACTIONS: "false",
     } as NodeJS.ProcessEnv);
 
@@ -42,7 +43,9 @@ describe("fixture board diversity + gated deletes", () => {
     }
 
     const deletes = result.cards.filter((c) => c.category === "Delete");
-    expect(deletes.length).toBeGreaterThanOrEqual(4);
+    // Intentionally junk fixtures (expired sales, spam, stale digests, etc.)
+    // are heuristic-driven (≥8), not LLM-dependent.
+    expect(deletes.length).toBeGreaterThanOrEqual(8);
     for (const d of deletes) {
       expect(d.action).toBe("delete");
       expect(d.deleteReason).toBeTruthy();
@@ -50,15 +53,18 @@ describe("fixture board diversity + gated deletes", () => {
     }
 
     // Borderline / protected should never land in Delete.
-    const protectedIds = new Set([
-      "msg_fixture_005",
-      "msg_fixture_008",
-      "msg_fixture_009",
-      "msg_fixture_010",
-      "msg_fixture_001",
-    ]);
-    for (const c of deletes) {
-      expect(protectedIds.has(c.messageId)).toBe(false);
+    const protectedIds = [
+      "msg_fixture_001", // personal hike
+      "msg_fixture_002", // personal review ask
+      "msg_fixture_005", // receipt
+      "msg_fixture_008", // bank alert
+      "msg_fixture_009", // calendar invite
+      "msg_fixture_010", // recruiter
+      "msg_fixture_011", // first-contact person
+    ];
+    const deleteIds = new Set(deletes.map((d) => d.messageId));
+    for (const id of protectedIds) {
+      expect(deleteIds.has(id)).toBe(false);
     }
   });
 

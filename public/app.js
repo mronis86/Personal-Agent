@@ -192,6 +192,14 @@ function applyBoardFromResult(result) {
   if (!result) return;
   if (Array.isArray(result.cards)) {
     renderBoard(result.cards);
+    const fetched =
+      result.messages?.length ??
+      result.fetchedCount ??
+      result.cards.length;
+    if (lastStatus) {
+      lastStatus.fetchedCount = fetched;
+      statusEl.textContent = formatStatusLine(lastStatus, fetched);
+    }
   }
 }
 
@@ -255,15 +263,28 @@ function updateUndoButton(available) {
   undoBtn.disabled = !allowWriteActions || !available;
 }
 
-async function refreshStatus() {
+function formatStatusLine(s, fetchedOverride) {
+  const fetched =
+    typeof fetchedOverride === "number"
+      ? fetchedOverride
+      : typeof s.fetchedCount === "number"
+        ? s.fetchedCount
+        : 0;
+  const fixtureBit =
+    s.mailMode === "fixture" && s.fixtureCount
+      ? ` · Samples: ${s.fixtureCount}`
+      : "";
+  return `Mode: ${s.mailMode} · Model: ${s.llmModel} · Fetched: ${fetched}${fixtureBit} · LLM batch: ${s.mailBatchSize} · Writes: ${
+    s.allowWriteActions ? (s.writeDryRun ? "dry-run" : "on") : "off"
+  }`;
+}
+
+async function refreshStatus(fetchedOverride) {
   const s = await api("/api/status");
   lastStatus = s;
   allowWriteActions = Boolean(s.allowWriteActions);
   writeDryRun = Boolean(s.writeDryRun);
-  statusEl.textContent =
-    `Mode: ${s.mailMode} · Model: ${s.llmModel} · Writes: ${
-      s.allowWriteActions ? (s.writeDryRun ? "dry-run" : "on") : "off"
-    } · Batch: ${s.mailBatchSize}`;
+  statusEl.textContent = formatStatusLine(s, fetchedOverride);
   syncWriteUi({
     allowWriteActions: s.allowWriteActions,
     writeDryRun: s.writeDryRun,
@@ -278,10 +299,14 @@ async function loadPersistedBoard() {
       writeDryRun: board.writeDryRun,
     });
     updateUndoButton(Boolean(board.undoAvailable));
-    if (Array.isArray(board.cards) && board.cards.length) {
-      renderBoard(board.cards);
-    } else {
-      renderBoard([]);
+    const cards = Array.isArray(board.cards) ? board.cards : [];
+    renderBoard(cards);
+    const fetched =
+      typeof board.fetchedCount === "number"
+        ? board.fetchedCount
+        : cards.length;
+    if (lastStatus) {
+      statusEl.textContent = formatStatusLine(lastStatus, fetched);
     }
   } catch {
     renderBoard([]);

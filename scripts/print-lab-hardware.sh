@@ -39,7 +39,7 @@ echo
 
 echo "--- Recommendation (CPU-first home lab) ---"
 echo "Default path: local Ollama (no OpenAI bill). Expect slow replies on CPU."
-echo "  ~4GB RAM  -> llama3.2:1b   (slow, keep MAIL_BATCH_SIZE=3)"
+echo "  ~4GB RAM  -> llama3.2:1b   (slow, keep MAIL_BATCH_SIZE=3 for LLM chunks)"
 echo "  ~8GB RAM  -> llama3.2:3b   (default; still slow on CPU)"
 echo "  ~16GB RAM -> llama3.2:3b or qwen2.5:3b (steadier)"
 echo "Cloud API remains optional. See docs/models.md"

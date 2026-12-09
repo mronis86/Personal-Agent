@@ -8,6 +8,12 @@ import type {
 } from "./types.js";
 
 /**
+ * Bump when the fixture set changes so persisted boards from older sample
+ * sets are discarded on load.
+ */
+export const FIXTURE_SET_VERSION = "fixtures-v2-30";
+
+/**
  * ~30 diverse fake messages for fixture mode / board demos.
  * All addresses use example.com / example.org / example.net.
  */
@@ -403,8 +409,12 @@ function toSummary(m: MessageDetail): MessageSummary {
   return summary;
 }
 
+/** Deterministic junk signals (fixture + live heuristic). LLM never invents deletes. */
 const JUNK_RE =
-  /(sale|% off|flash|deal|unsubscribe|promo|spam|win a|you won|free gift|expired|last chance|coupon|newsletter digest|notifications)/i;
+  /(sale|% off|flash|deal|unsubscribe|promo|spam|win a|you won|free gift|expired|last chance|coupon|newsletter digest|notifications|you have \d+ new)/i;
+
+const CLEAR_JUNK_RE =
+  /expired|last chance|ends tonight|flash sale|you won|free gift|duplicate digest|stale|old newsletter|coupon storm|old social|notifications digest|you have \d+ new notification/i;
 
 const PROTECTED_SENDER_RE =
   /(bank\.example|calendar-notification@example|talent\.example|pharmacy\.example|cloudhost\.example|school\.example)/i;
@@ -423,11 +433,11 @@ export function createFixtureProvider(
         : "Work Outlook (fixture, experimental)",
     phase: mailbox === "gmail" ? "v1" : "experimental",
     async listMessages(input: ListInboxInput): Promise<MessageSummary[]> {
-      const limit = Math.min(Math.max(input.limit ?? 30, 1), 50);
+      // Always return the full fixture set (minus trashed / query misses).
+      // MAIL_BATCH_SIZE / MAIL_FETCH_LIMIT must never shrink the sample board.
       return messages
         .filter((m) => !trashed.has(m.id))
         .filter((m) => matches(m, input.query))
-        .slice(0, limit)
         .map(toSummary);
     },
     async getMessage(messageId: string): Promise<MessageDetail | null> {
@@ -484,12 +494,17 @@ export function heuristicCleanup(
       };
     }
 
-    if (labels.some((l) => l.includes("PROMOTION")) || JUNK_RE.test(blob)) {
-      const expired =
-        /expired|last chance|ends tonight|flash sale|you won|free gift|duplicate digest|stale|old newsletter|coupon storm/i.test(
-          blob,
-        );
-      const confidence = expired
+    const socialNoise =
+      labels.some((l) => l.includes("SOCIAL")) &&
+      /notification/i.test(blob);
+
+    if (
+      labels.some((l) => l.includes("PROMOTION")) ||
+      socialNoise ||
+      JUNK_RE.test(blob)
+    ) {
+      const clearJunk = CLEAR_JUNK_RE.test(blob) || socialNoise;
+      const confidence = clearJunk
         ? 0.93
         : labels.some((l) => l.includes("PROMOTION")) &&
             /sale|% off|unsubscribe|flash|deal/i.test(blob)
@@ -500,8 +515,8 @@ export function heuristicCleanup(
         return {
           messageId: message.id,
           action: "delete" as const,
-          reason: expired
-            ? "Expired promo / spam-like junk — safe Suggested delete."
+          reason: clearJunk
+            ? "Expired promo / spam-like / stale notification junk — Suggested delete (heuristic)."
             : "Promotional junk with low personal value.",
           confidence,
         };

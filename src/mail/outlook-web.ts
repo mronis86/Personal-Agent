@@ -46,8 +46,8 @@ export function createOutlookWebProvider(config: AppConfig): MailboxProvider {
         );
       }
       const limit = Math.min(
-        Math.max(input.limit ?? config.MAIL_BATCH_SIZE, 1),
-        25,
+        Math.max(input.limit ?? config.MAIL_FETCH_LIMIT, 1),
+        100,
       );
       return withContext(async (context) => {
         const page = context.pages()[0] || (await context.newPage());

@@ -119,8 +119,8 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
     phase: "v1",
     async listMessages(input: ListInboxInput): Promise<MessageSummary[]> {
       const limit = Math.min(
-        Math.max(input.limit ?? config.MAIL_BATCH_SIZE, 1),
-        50,
+        Math.max(input.limit ?? config.MAIL_FETCH_LIMIT, 1),
+        100,
       );
       return withClient(async (client) => {
         const mailbox = client.mailbox;

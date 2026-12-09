@@ -34,8 +34,9 @@ nano .env   # or use any text editor
 3. Set at least:
 
 - `AUTH_TOKEN` — long random string (dashboard password)
-- Leave `MAIL_MODE=fixture` for a first test (`MAIL_BATCH_SIZE=30` fills the board)
+- Leave `MAIL_MODE=fixture` for a first test (loads all ~30 sample emails automatically)
 - Leave `ALLOW_WRITE_ACTIONS=false` until you want Trash moves (see [gmail-app-password.md](./gmail-app-password.md))
+- Optional: `MAIL_FETCH_LIMIT=50` for live mail; `MAIL_BATCH_SIZE=5` is LLM chunk size only
 - Leave LLM settings on Ollama defaults unless your laptop is ~4GB RAM
   (then set `LLM_MODEL=llama3.2:1b` — see [models.md](./models.md))
 
@@ -141,7 +142,8 @@ under `/data/state/digests/`.
 | Dashboard unauthorized | Wrong `AUTH_TOKEN` — check `.env` and restart |
 | Chat times out / very slow | Normal on CPU; wait, or use a smaller `LLM_MODEL` |
 | Model not found | Run `./scripts/pull-ollama-model.sh` |
-| Ollama OOM / laptop freezes | Use `llama3.2:1b`, lower `MAIL_BATCH_SIZE`, close other apps |
+| Ollama OOM / laptop freezes | Use `llama3.2:1b`, lower `MAIL_BATCH_SIZE` (LLM chunks), or lower `MAIL_FETCH_LIMIT` for live mail |
+| Board only shows 5 fixture emails | Rebuild on latest; fixture mode always loads all samples. Clear stale board: `docker compose exec app rm -f /data/state/latest-board.json` then Triage again |
 | Gmail auth error | App Password required; 2SV must be on |
 | Want cloud instead | Set `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` per [models.md](./models.md) |
 

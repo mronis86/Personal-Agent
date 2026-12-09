@@ -1,8 +1,13 @@
 import type { AppConfig } from "../config.js";
+import { resolveMailFetchLimit } from "../config.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { heuristicCleanup } from "../mail/fixtures.js";
+import {
+  FIXTURE_SET_VERSION,
+  FIXTURES,
+  heuristicCleanup,
+} from "../mail/fixtures.js";
 import type { MailServices } from "../mail/index.js";
 import type {
   CleanupSuggestion,
@@ -346,7 +351,7 @@ export function createTriageTools(
       const provider = mail.get(mailbox);
       const messages = await provider.listMessages({
         mailbox,
-        limit: input.limit ?? config.MAIL_BATCH_SIZE,
+        limit: input.limit ?? resolveMailFetchLimit(config),
         query: input.query,
       });
       return { ok: true, effect: "read", data: { mailbox, messages } };
@@ -362,7 +367,7 @@ export function createTriageTools(
       async execute(input) {
         const mailbox = input.mailbox ?? "gmail";
         const messages = await mail.get(mailbox).listMessages({
-          limit: input.limit ?? config.MAIL_BATCH_SIZE,
+          limit: input.limit ?? resolveMailFetchLimit(config),
         });
         return {
           ok: true,
@@ -394,9 +399,17 @@ export function createTriageTools(
     mailbox: MailboxId = "gmail",
     onStage?: ProgressFn,
   ): Promise<TriageResult> {
-    // Board triage can pull up to 50; still respects lower MAIL_BATCH_SIZE.
-    const triageLimit = Math.min(50, Math.max(1, config.MAIL_BATCH_SIZE));
-    log.info("triage start", { mailbox, batch: triageLimit });
+    // Fetch limit ≠ LLM batch size. Fixture mode always loads the full sample set.
+    const fetchLimit = resolveMailFetchLimit(config);
+    const llmBatchSize = Math.max(1, config.MAIL_BATCH_SIZE);
+    log.info("triage start", {
+      mailbox,
+      fetchLimit,
+      llmBatchSize,
+      mailMode: config.MAIL_MODE,
+      fixtureCount:
+        config.MAIL_MODE === "fixture" ? FIXTURES.length : undefined,
+    });
 
     emit(onStage, {
       label: `Fetching emails (${mailbox})…`,
@@ -409,7 +422,7 @@ export function createTriageTools(
 
     const listed = await runTool(listInbox, {
       mailbox,
-      limit: triageLimit,
+      limit: fetchLimit,
     });
     if (!listed.ok) {
       throw new Error(listed.error || "list_inbox failed");
@@ -430,6 +443,8 @@ export function createTriageTools(
 
     const { senderOverrides, fewShotExamples } = computeInsights();
 
+    // Heuristics first: Suggested delete / keep / archive come from deterministic
+    // rules (+ user feedback overrides). The LLM only writes narrative + card blurbs.
     const baseSuggestions = heuristicCleanup(messages);
     const baseSuggestionsById = new Map(
       baseSuggestions.map((s) => [s.messageId, s] as const),
@@ -590,75 +605,121 @@ export function createTriageTools(
             )
             .join("\n");
 
-    const messageHints = messages
-      .slice(0, 12)
-      .map((m) => {
-        const category = categoryById[m.id] ?? categorizeMessage(m);
-        const action =
-          actionById[m.id] ?? baseSuggestionsById.get(m.id)?.action ?? "keep";
-        return `- ${m.id}\n  from: ${m.from}\n  subject: ${m.subject}\n  hint: ${category}/${action}\n  snippet: ${m.snippet}`;
-      })
-      .join("\n");
-
     let narrative: string;
     let usedFallback = false;
     const cardSummaries = new Map<string, string>();
 
     const classifyMs = Date.now() - classifyStarted;
-    // Rough summarize ETA: ~2× classify time, or at least 30s for local CPU models.
+    const batchCount = Math.max(1, Math.ceil(Math.max(total, 1) / llmBatchSize));
+    // Rough summarize ETA scales with LLM batch count on slow CPU models.
     const summarizeEtaGuess = Math.max(
       30,
-      Math.round((classifyMs / 1000) * 2),
+      Math.round(Math.max(classifyMs / 1000, 15) * batchCount),
     );
     const summarizeStarted = Date.now();
 
     try {
       emit(onStage, {
-        label: "Summarizing with model…",
+        label: `Summarizing with model (batch 1/${batchCount})…`,
         phase: "summarize",
-        current: total,
+        current: 0,
         total,
-        percent: 78,
+        percent: 72,
         etaSeconds: summarizeEtaGuess,
         cards: [...partialCards],
       });
 
-      const response = await llm.complete(
+      const narrativeResponse = await llm.complete(
         TRIAGE_SYSTEM,
         [
-          `Inbox batch (already categorized).`,
-          `Headline: ${headline}`,
+          `Inbox already categorized — write NARRATIVE + HEADLINE + CATEGORIES + CLEANUP.`,
+          `Fetched: ${total} messages. LLM batch size: ${llmBatchSize}.`,
+          `Headline seed: ${headline}`,
           `Catalog:`,
           `${catalog}`,
           `Suggestions:`,
           `${suggestionText}`,
           ``,
-          `Few-shot sender corrections (for better summaries, not write actions):`,
+          `Few-shot sender corrections:`,
           `${fewShotText}`,
-          ``,
-          `Messages:`,
-          messageHints,
         ].join("\n"),
       );
 
       const narrativeMarker = "NARRATIVE:";
       const cardsMarker = "CARD_SUMMARIES:";
-      const narrativeIdx = response.indexOf(narrativeMarker);
-      const cardsIdx = response.indexOf(cardsMarker);
+      const narrativeIdx = narrativeResponse.indexOf(narrativeMarker);
+      const cardsIdxEarly = narrativeResponse.indexOf(cardsMarker);
 
-      if (narrativeIdx !== -1 && cardsIdx !== -1 && cardsIdx > narrativeIdx) {
-        narrative = response
-          .slice(narrativeIdx + narrativeMarker.length, cardsIdx)
+      if (
+        narrativeIdx !== -1 &&
+        cardsIdxEarly !== -1 &&
+        cardsIdxEarly > narrativeIdx
+      ) {
+        narrative = narrativeResponse
+          .slice(narrativeIdx + narrativeMarker.length, cardsIdxEarly)
+          .trim();
+      } else if (narrativeIdx !== -1) {
+        narrative = narrativeResponse
+          .slice(narrativeIdx + narrativeMarker.length)
           .trim();
       } else {
-        narrative = response.trim();
+        narrative = narrativeResponse.trim();
       }
       narrative = narrative.replace(/^NARRATIVE:\s*/i, "").trim();
 
-      if (cardsIdx !== -1) {
-        const cardsText = response.slice(cardsIdx + cardsMarker.length).trim();
-        const lines = cardsText.split(/\r?\n/);
-        for (const line of lines) {
+      for (let batchIndex = 0; batchIndex < batchCount; batchIndex++) {
+        const start = batchIndex * llmBatchSize;
+        const chunk = messages.slice(start, start + llmBatchSize);
+        if (chunk.length === 0) break;
+
+        const messageHints = chunk
+          .map((m) => {
+            const category = categoryById[m.id] ?? categorizeMessage(m);
+            const action =
+              actionById[m.id] ??
+              baseSuggestionsById.get(m.id)?.action ??
+              "keep";
+            return `- ${m.id}\n  from: ${m.from}\n  subject: ${m.subject}\n  hint: ${category}/${action}\n  snippet: ${m.snippet}`;
+          })
+          .join("\n");
+
+        const summarizeElapsed = Math.floor(
+          (Date.now() - summarizeStarted) / 1000,
+        );
+        emit(onStage, {
+          label: `Summarizing with model (batch ${batchIndex + 1}/${batchCount})…`,
+          phase: "summarize",
+          current: Math.min(total, start + chunk.length),
+          total,
+          percent: Math.min(
+            95,
+            72 + Math.round(((batchIndex + 1) / batchCount) * 23),
+          ),
+          etaSeconds: Math.max(5, summarizeEtaGuess - summarizeElapsed),
+          cards: [...partialCards],
+        });
+
+        const cardResponse = await llm.complete(
+          [
+            "You write one-line card summaries for personal email.",
+            "Output exactly:",
+            "CARD_SUMMARIES:",
+            "- <messageId>: <one short summary>",
+            "No other sections.",
+          ].join("\n"),
+          [
+            `Batch ${batchIndex + 1}/${batchCount} of ${total} fetched messages.`,
+            `Messages:`,
+            messageHints,
+          ].join("\n"),
+        );
+
+        const cardsIdx = cardResponse.indexOf(cardsMarker);
+        const cardsText =
+          cardsIdx !== -1
+            ? cardResponse.slice(cardsIdx + cardsMarker.length).trim()
+            : cardResponse.trim();
+        for (const line of cardsText.split(/\r?\n/)) {
           const m = /^\s*[-•]\s*([^:]+?)\s*:\s*(.+)\s*$/.exec(line);
           if (!m) continue;
           const messageId = m[1].trim();
@@ -749,7 +810,18 @@ export function createTriageTools(
     narrative: string;
     source: string;
     cards: TriageCard[];
+    mailMode: string;
+    fixtureSetVersion: string | null;
+    fetchedCount: number;
   };
+
+  function boardMeta() {
+    return {
+      mailMode: config.MAIL_MODE,
+      fixtureSetVersion:
+        config.MAIL_MODE === "fixture" ? FIXTURE_SET_VERSION : null,
+    };
+  }
 
   function saveLatestBoard(result: TriageResult) {
     const payload: SavedBoard = {
@@ -759,6 +831,8 @@ export function createTriageTools(
       narrative: result.narrative,
       source: result.source,
       cards: result.cards,
+      fetchedCount: result.cards.length,
+      ...boardMeta(),
     };
     try {
       writeFileSync(boardPath, JSON.stringify(payload, null, 2), "utf8");
@@ -776,6 +850,8 @@ export function createTriageTools(
       narrative: existing?.narrative ?? "",
       source: existing?.source ?? "board",
       cards,
+      fetchedCount: cards.length,
+      ...boardMeta(),
     };
     try {
       writeFileSync(boardPath, JSON.stringify(payload, null, 2), "utf8");
@@ -790,6 +866,25 @@ export function createTriageTools(
       const raw = readFileSync(boardPath, "utf8");
       const parsed = JSON.parse(raw) as SavedBoard;
       if (!parsed || !Array.isArray(parsed.cards)) return null;
+
+      // Drop boards from a different mail mode or older fixture set.
+      if (parsed.mailMode && parsed.mailMode !== config.MAIL_MODE) {
+        log.info("ignoring persisted board (mail mode mismatch)", {
+          saved: parsed.mailMode,
+          current: config.MAIL_MODE,
+        });
+        return null;
+      }
+      if (config.MAIL_MODE === "fixture") {
+        if (parsed.fixtureSetVersion !== FIXTURE_SET_VERSION) {
+          log.info("ignoring persisted board (fixture set mismatch)", {
+            saved: parsed.fixtureSetVersion ?? null,
+            current: FIXTURE_SET_VERSION,
+            savedCards: parsed.cards.length,
+          });
+          return null;
+        }
+      }
       return parsed;
     } catch {
       return null;

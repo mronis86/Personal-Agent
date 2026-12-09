@@ -25,7 +25,7 @@ After `docker compose up -d --build`, pull the model once:
 
 | Laptop RAM | Suggested `LLM_MODEL` | What to expect |
 | --- | --- | --- |
-| ~4GB | `llama3.2:1b` or `qwen2.5:0.5b` | Very slow; keep `MAIL_BATCH_SIZE=3`; first answer can take minutes |
+| ~4GB | `llama3.2:1b` or `qwen2.5:0.5b` | Very slow; keep `MAIL_BATCH_SIZE=3` (LLM chunks); first answer can take minutes |
 | ~8GB | `llama3.2:3b` (default) | Slow on CPU; fine for morning digests |
 | ~16GB | `llama3.2:3b` or `qwen2.5:3b` | Still CPU-slow, more headroom with CasaOS |
 | 16GB+ with GPU | same small tags, or try `qwen2.5:7b` carefully | Faster load; watch VRAM |
@@ -40,12 +40,13 @@ Check hardware:
 
 ## Tips for reliable small-CPU summarization
 
-1. **Small batches** — keep `MAIL_BATCH_SIZE=3`–`5`.
-2. **Truncate long emails** — the app caps prompt size (`LLM_MAX_INPUT_CHARS`).
-3. **Short structured prompts** — triage asks for `HEADLINE` / `CATEGORIES` / `CLEANUP` only.
-4. **Long timeouts + retries** — defaults are 180s and 2 retries.
-5. **Digest overlap guard** — a slow digest will not start a second run until finished; failures are written under `/data/state/digests/`.
-6. **Warm-up** — the first request after boot can be the slowest while the model loads.
+1. **Small LLM batches** — keep `MAIL_BATCH_SIZE=3`–`5` (messages per model call). This does **not** limit how many emails are fetched.
+2. **Live fetch size** — use `MAIL_FETCH_LIMIT` (default 50) to cap live mailbox pulls. Fixture mode always loads the full sample set.
+3. **Truncate long emails** — the app caps prompt size (`LLM_MAX_INPUT_CHARS`).
+4. **Short structured prompts** — triage asks for `HEADLINE` / `CATEGORIES` / `CLEANUP` only.
+5. **Long timeouts + retries** — defaults are 180s and 2 retries.
+6. **Digest overlap guard** — a slow digest will not start a second run until finished; failures are written under `/data/state/digests/`.
+7. **Warm-up** — the first request after boot can be the slowest while the model loads.
 
 ## Optional cloud switch
 
