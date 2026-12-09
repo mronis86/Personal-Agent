@@ -229,9 +229,11 @@ code { background: #e7e5e4; padding: 0.1rem 0.35rem; border-radius: 4px; }
 }
 .digest-important:empty { display: none; }
 .card-why {
-  font-size: 0.78rem;
-  color: var(--muted);
-  margin: 0.15rem 0 0.35rem;
+  font-size: 0.82rem;
+  color: #57534e;
+  margin: 0.25rem 0 0.4rem;
+  line-height: 1.4;
+  word-break: break-word;
 }
 .gmail-tab-bar {
   display: flex;
@@ -259,13 +261,11 @@ code { background: #e7e5e4; padding: 0.1rem 0.35rem; border-radius: 4px; }
   opacity: 0.85;
   font-variant-numeric: tabular-nums;
 }
-.kanban-two {
-  grid-template-columns: 1fr 1fr;
-}
 .column-hint {
   margin: 0 0 0.5rem;
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   color: var(--muted);
+  line-height: 1.35;
 }
 .col-count {
   font-weight: 600;
@@ -283,9 +283,6 @@ code { background: #e7e5e4; padding: 0.1rem 0.35rem; border-radius: 4px; }
   align-items: center;
   font-size: 0.82rem;
   color: var(--muted);
-}
-@media (max-width: 900px) {
-  .kanban-two { grid-template-columns: 1fr; }
 }
 .gmail-labels {
   display: flex;
@@ -379,42 +376,44 @@ code { background: #e7e5e4; padding: 0.1rem 0.35rem; border-radius: 4px; }
   flex-direction: column;
 }
 
-.kanban {
+.kanban,
+.kanban-two {
   flex: 1;
   min-height: 0;
+  width: 100%;
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: var(--gap);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: stretch;
 }
 
 .column {
   min-width: 0;
-  min-height: 0;
+  min-height: min(68vh, 720px);
   display: flex;
   flex-direction: column;
   background: #fafaf9;
   border: 1px solid var(--line);
   border-radius: 12px;
-  padding: 0.55rem;
+  padding: 0.75rem;
+}
+.column.column-delete {
+  border-color: rgba(185, 28, 28, 0.4);
+  background: #fef2f2;
 }
 .column h3 {
   margin: 0 0 0.45rem;
-  font-size: 0.85rem;
+  font-size: 1rem;
   letter-spacing: -0.01em;
   flex: 0 0 auto;
 }
-.column[data-category="Personal"] { border-color: rgba(15, 118, 110, 0.35); background: #f0fdfa; }
-.column[data-category="Receipts"] { border-color: rgba(109, 40, 217, 0.28); background: #f5f3ff; }
-.column[data-category="Promotions"] { border-color: rgba(217, 119, 6, 0.3); background: #fffbeb; }
-.column[data-category="Updates"] { border-color: rgba(37, 99, 235, 0.28); background: #eff6ff; }
-.column[data-category="Other"] { border-color: rgba(17, 24, 39, 0.18); background: #f8fafc; }
-.column[data-category="Delete"] { border-color: rgba(185, 28, 28, 0.4); background: #fef2f2; }
 .column-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.35rem;
-  margin-bottom: 0.45rem;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
+  flex: 0 0 auto;
 }
 .column-heading h3 { margin: 0; }
 button.danger {
@@ -461,15 +460,15 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
-  padding-right: 0.1rem;
+  gap: 0.6rem;
+  padding-right: 0.15rem;
 }
 
 .empty-column {
   color: var(--muted);
-  font-size: 0.8rem;
+  font-size: 0.85rem;
   text-align: center;
-  padding: 1.25rem 0.5rem;
+  padding: 1.5rem 0.75rem;
   border: 1px dashed #d6d3d1;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.45);
@@ -478,36 +477,37 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
 .card {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 0.5rem 0.55rem;
+  border-radius: 12px;
+  padding: 0.7rem 0.8rem;
+  width: 100%;
 }
 .card-top {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 0.4rem;
+  gap: 0.55rem;
 }
 .card-from {
   font-weight: 700;
-  font-size: 0.75rem;
+  font-size: 0.82rem;
   word-break: break-word;
-  line-height: 1.25;
+  line-height: 1.3;
 }
 .card-subject {
-  margin-top: 0.15rem;
-  font-size: 0.85rem;
+  margin-top: 0.2rem;
+  font-size: 0.92rem;
   font-weight: 600;
   word-break: break-word;
-  line-height: 1.25;
+  line-height: 1.3;
 }
 .card-summary {
-  margin-top: 0.3rem;
-  font-size: 0.78rem;
+  margin-top: 0.35rem;
+  font-size: 0.82rem;
   color: #44403c;
-  line-height: 1.3;
+  line-height: 1.4;
   white-space: pre-wrap;
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -519,8 +519,8 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
   justify-content: flex-end;
 }
 .badge {
-  font-size: 0.68rem;
-  padding: 0.12rem 0.4rem;
+  font-size: 0.72rem;
+  padding: 0.15rem 0.45rem;
   border-radius: 999px;
   border: 1px solid rgba(0, 0, 0, 0.08);
   white-space: nowrap;
@@ -623,27 +623,20 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
   margin-bottom: 0.45rem;
 }
 
-@media (max-width: 1200px) {
-  .kanban {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .column {
-    min-height: 280px;
-  }
-}
-
-@media (max-width: 760px) {
+@media (max-width: 720px) {
   main { padding: 0.5rem; }
   .topbar { align-items: flex-start; }
   .topbar .status { flex-basis: 100%; order: 3; }
   .actions { margin-left: 0; }
-  .kanban {
+  .kanban,
+  .kanban-two {
     grid-template-columns: 1fr;
     overflow-y: auto;
+    gap: 0.75rem;
   }
   .column {
-    min-height: 220px;
-    max-height: 55vh;
+    min-height: 240px;
+    max-height: 60vh;
   }
   .chat-drawer {
     left: 0.5rem;

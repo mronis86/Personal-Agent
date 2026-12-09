@@ -4,7 +4,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import { randomUUID } from "node:crypto";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, statSync } from "node:fs";
 import { join, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AppConfig } from "../config.js";
@@ -28,6 +28,47 @@ const MIME: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".json": "application/json",
 };
+
+function assetVersion(filePath: string): string {
+  try {
+    return String(statSync(filePath).mtimeMs | 0);
+  } catch {
+    return String(Date.now());
+  }
+}
+
+function withCacheBust(html: string): string {
+  const cssV = assetVersion(join(publicDir, "styles.css"));
+  const jsV = assetVersion(join(publicDir, "app.js"));
+  return html
+    .replace(
+      /href=(["'])\/styles\.css(?:\?[^"']*)?\1/g,
+      `href=$1/styles.css?v=${cssV}$1`,
+    )
+    .replace(
+      /src=(["'])\/app\.js(?:\?[^"']*)?\1/g,
+      `src=$1/app.js?v=${jsV}$1`,
+    );
+}
+
+function staticHeaders(
+  filePath: string,
+  ext: string,
+): Record<string, string> {
+  const st = statSync(filePath);
+  const etag = `"${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}"`;
+  const headers: Record<string, string> = {
+    "content-type": MIME[ext] || "application/octet-stream",
+    etag,
+  };
+  // HTML always revalidated; JS/CSS revalidate so a normal refresh picks up UI changes.
+  if (ext === ".html" || ext === ".js" || ext === ".css") {
+    headers["cache-control"] = "no-cache, must-revalidate";
+  } else {
+    headers["cache-control"] = "public, max-age=3600";
+  }
+  return headers;
+}
 
 async function readBody(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
@@ -642,15 +683,37 @@ export function createAppServer(opts: {
         return;
       }
 
-      // Static files
-      let filePath = join(publicDir, path === "/" ? "index.html" : path);
+      // Static files (strip query for cache-busting ?v=…)
+      const staticPath = path.split("?")[0] || "/";
+      let filePath = join(
+        publicDir,
+        staticPath === "/" ? "index.html" : staticPath,
+      );
       if (!filePath.startsWith(publicDir) || !existsSync(filePath)) {
         res.writeHead(404).end("Not found");
         return;
       }
       const ext = extname(filePath);
-      res.writeHead(200, { "content-type": MIME[ext] || "application/octet-stream" });
-      res.end(readFileSync(filePath));
+      const headers = staticHeaders(filePath, ext);
+      if (req.headers["if-none-match"] === headers.etag) {
+        res.writeHead(304, headers).end();
+        return;
+      }
+      if (ext === ".html") {
+        const html = withCacheBust(readFileSync(filePath, "utf8"));
+        res.writeHead(200, {
+          ...headers,
+          "content-length": Buffer.byteLength(html),
+        });
+        res.end(html);
+        return;
+      }
+      const body = readFileSync(filePath);
+      res.writeHead(200, {
+        ...headers,
+        "content-length": body.length,
+      });
+      res.end(body);
     } catch (err) {
       log.error("request failed", { error: String(err) });
       sendJson(res, 500, { error: "internal_error" });
