@@ -36,7 +36,9 @@ nano .env   # or use any text editor
 - `AUTH_TOKEN` — long random string (dashboard password)
 - Leave `MAIL_MODE=fixture` for a first test (loads all ~30 sample emails automatically)
 - Leave `ALLOW_WRITE_ACTIONS=false` until you want Trash moves (see [gmail-app-password.md](./gmail-app-password.md))
-- Optional: `MAIL_FETCH_LIMIT=50` for live mail; `MAIL_BATCH_SIZE=5` is LLM chunk size only
+- Optional live defaults: `MAIL_FETCH_LIMIT=50`, `MAIL_LOOKBACK_DAYS=14`, `MAIL_SCOPE=inbox`
+- `MAIL_BATCH_SIZE=5` is LLM chunk size only (does not cap fetch)
+- Live Gmail: follow [gmail-app-password.md](./gmail-app-password.md) (2SV, App Password, Enable IMAP, Test connection)
 - Leave LLM settings on Ollama defaults unless your laptop is ~4GB RAM
   (then set `LLM_MODEL=llama3.2:1b` — see [models.md](./models.md))
 

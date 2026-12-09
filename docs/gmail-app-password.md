@@ -1,35 +1,82 @@
-# Gmail App Password (short checklist)
+# Gmail App Password — live IMAP checklist
 
-1. Enable **2-Step Verification** on the Google account.
-2. Google Account → **Security** → **App passwords**.
-3. Create a password for “Mail”.
-4. Set in `.env`:
+## Exact setup steps
+
+1. **Enable 2-Step Verification** on the Google Account  
+   Google Account → **Security** → **2-Step Verification** → turn on.
+
+2. **Create an App Password**  
+   Google Account → **Security** → **App passwords**  
+   (search “App passwords” if the link is hidden)  
+   Create one for **Mail** / other. Copy the **16-character** password.
+
+3. **Enable IMAP in Gmail**  
+   Gmail → ⚙️ **See all settings** → **Forwarding and POP/IMAP** →  
+   **Enable IMAP** → Save Changes.
+
+4. **Configure `.env` on the lab**
 
 ```env
 MAIL_MODE=live
 GMAIL_USER=you@gmail.com
 GMAIL_APP_PASSWORD=your-16-char-app-password
+
+# Scan defaults (also adjustable in the dashboard)
+MAIL_FETCH_LIMIT=50
+MAIL_LOOKBACK_DAYS=14
+MAIL_SCOPE=inbox
+
+# Writes stay OFF until you are ready
+ALLOW_WRITE_ACTIONS=false
+WRITE_DRY_RUN=true
 ```
 
-5. Restart the app.
+5. Restart:
 
-## Read vs write
+```bash
+sudo docker compose up -d --build
+```
 
-By default the agent **reads** INBOX and only **suggests** cleanup.
+## Safe first-run checklist
 
-Optional Trash moves (still recoverable in Gmail for ~30 days):
+1. Open the dashboard and click **Test Gmail connection**.  
+   Expect: `Gmail OK — inbox has N message(s)` and a Trash path like `[Gmail]/Trash`.  
+   If you see an **auth** error: wrong App Password / 2SV not on / used normal password.  
+   If you see **imap_disabled**: turn IMAP on in Gmail settings (step 3).
+
+2. Keep `ALLOW_WRITE_ACTIONS=false` and triage with **INBOX**, last **14** days, limit **50**.  
+   Confirm cards show Gmail tab badges (Primary / Promotions / Social / …) and Suggested delete looks sane.
+
+3. Optional bulk pass: set Scope to **Promotions only** and Triage again.
+
+4. When ready for Trash moves (still recoverable ~30 days, never expunge):
 
 ```env
 ALLOW_WRITE_ACTIONS=true
-# Optional dry-run (no IMAP mutation; logs + UI behave as if deleted):
-# WRITE_DRY_RUN=true
+WRITE_DRY_RUN=true
 ```
 
-Then restart, triage the board, and use **Delete** / **Delete all N** on the
-**Suggested delete** column. Every delete requires an explicit click and a
-confirmation dialog. Use **Undo** for the last Trash batch.
+Restart, delete one Suggested-delete card, confirm the UI says **dry-run** (no real IMAP move). Check `/data/state/audit.jsonl`.
 
-The same App Password is used for read and write IMAP sessions. Writes open a
-non-readonly session only for the Trash move, never permanent expunge.
+5. Live Trash (still reversible with **Undo** for the last batch):
 
-Audit trail: `/data/state/audit.jsonl` (append-only).
+```env
+WRITE_DRY_RUN=false
+```
+
+Restart, delete with confirmation. Undo if needed. Gmail Trash retains mail ~30 days.
+
+## What the agent reads (live)
+
+- `X-GM-LABELS` / category tabs (Primary, Social, Promotions, Updates, Forums)
+- `List-Unsubscribe` header
+- Read/unread flags and date
+- Scope: INBOX (default) or Promotions-only; lookback days; fetch limit
+
+Promotions/Social tabs lean toward Suggested delete, with the same protections for personal / receipts / important senders / Primary (unless clear junk).
+
+## Notes
+
+- Use an **App Password**, never your normal Gmail password.
+- Never commit `.env` or paste the App Password into the repo or chat logs.
+- Fixture mode (`MAIL_MODE=fixture`) does not need Gmail credentials.

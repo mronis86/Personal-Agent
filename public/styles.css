@@ -103,6 +103,47 @@ code { background: #e7e5e4; padding: 0.1rem 0.35rem; border-radius: 4px; }
 }
 .brand { min-width: 0; flex: 0 1 auto; }
 .topbar .status { flex: 1 1 180px; min-width: 0; }
+.scope-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem 0.85rem;
+  align-items: end;
+  font-size: 0.82rem;
+}
+.scope-bar label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  color: var(--muted);
+}
+.scope-bar select,
+.scope-bar input {
+  min-width: 5.5rem;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ink);
+}
+.gmail-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin: 0.15rem 0 0.35rem;
+}
+.badge-gmail {
+  background: #f0fdfa;
+  color: #0f766e;
+  border-color: #99f6e4;
+  font-size: 0.7rem;
+}
+.badge-gmail-promotions { background: #fff7ed; color: #9a3412; border-color: #fed7aa; }
+.badge-gmail-social { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+.badge-gmail-updates { background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }
+.badge-gmail-primary { background: #ecfeff; color: #0f766e; border-color: #67e8f9; }
+.badge-gmail-forums { background: #f8fafc; color: #334155; border-color: #e2e8f0; }
+.badge-unsub { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+.badge-unread { background: #e0f2fe; color: #075985; border-color: #bae6fd; }
 .actions {
   display: flex;
   gap: 0.4rem;

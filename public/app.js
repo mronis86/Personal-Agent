@@ -10,8 +10,12 @@ const messageInput = document.getElementById("message");
 const sendBtn = chatForm.querySelector('button[type="submit"]');
 const triageBtn = document.getElementById("btn-triage");
 const digestBtn = document.getElementById("btn-digest");
+const testGmailBtn = document.getElementById("btn-test-gmail");
 const undoBtn = document.getElementById("btn-undo");
 const deleteAllBtn = document.getElementById("btn-delete-all");
+const mailScopeEl = document.getElementById("mail-scope");
+const mailLookbackEl = document.getElementById("mail-lookback");
+const mailFetchLimitEl = document.getElementById("mail-fetch-limit");
 const deleteConfirm = document.getElementById("delete-confirm");
 const deleteConfirmSummary = document.getElementById("delete-confirm-summary");
 const deleteConfirmList = document.getElementById("delete-confirm-list");
@@ -279,16 +283,43 @@ function formatStatusLine(s, fetchedOverride) {
   }`;
 }
 
+function readScopeOptions() {
+  const lookbackDays = Math.max(
+    1,
+    Math.min(365, Number(mailLookbackEl.value) || 14),
+  );
+  const limit = Math.max(
+    1,
+    Math.min(100, Number(mailFetchLimitEl.value) || 50),
+  );
+  const scope = mailScopeEl.value === "promotions" ? "promotions" : "inbox";
+  return { lookbackDays, limit, scope, mailbox: "gmail" };
+}
+
+function applyScopeDefaults(s) {
+  if (s.mailScope) mailScopeEl.value = s.mailScope;
+  if (s.mailLookbackDays) mailLookbackEl.value = String(s.mailLookbackDays);
+  if (s.mailFetchLimit) mailFetchLimitEl.value = String(s.mailFetchLimit);
+}
+
 async function refreshStatus(fetchedOverride) {
   const s = await api("/api/status");
   lastStatus = s;
   allowWriteActions = Boolean(s.allowWriteActions);
   writeDryRun = Boolean(s.writeDryRun);
+  applyScopeDefaults(s);
   statusEl.textContent = formatStatusLine(s, fetchedOverride);
   syncWriteUi({
     allowWriteActions: s.allowWriteActions,
     writeDryRun: s.writeDryRun,
   });
+  testGmailBtn.disabled = s.mailMode === "fixture" ? false : !s.gmailConfigured;
+  testGmailBtn.title =
+    s.mailMode === "fixture"
+      ? "Fixture mode: simulated connection test"
+      : s.gmailConfigured
+        ? "IMAP read-only login check"
+        : "Set GMAIL_USER and GMAIL_APP_PASSWORD in .env";
 }
 
 async function loadPersistedBoard() {
@@ -431,6 +462,41 @@ function createCardElement(card) {
     ? `<div class="delete-reason">${escapeHtml(card.deleteReason)}${escapeHtml(conf)}</div>`
     : "";
 
+  const gmailBits = [];
+  if (card.gmailTab) gmailBits.push(card.gmailTab);
+  for (const lab of card.gmailLabels || []) {
+    if (!gmailBits.includes(lab)) gmailBits.push(lab);
+  }
+  const gmailBadges = gmailBits.length
+    ? `<div class="gmail-labels">${gmailBits
+        .slice(0, 3)
+        .map(
+          (lab) =>
+            `<span class="badge badge-gmail badge-gmail-${escapeHtml(
+              String(lab).toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+            )}">${escapeHtml(lab)}</span>`,
+        )
+        .join("")}${
+        card.hasListUnsubscribe
+          ? `<span class="badge badge-gmail badge-unsub" title="List-Unsubscribe present">Unsub</span>`
+          : ""
+      }${
+        card.unread
+          ? `<span class="badge badge-gmail badge-unread">Unread</span>`
+          : ""
+      }</div>`
+    : card.hasListUnsubscribe || card.unread
+      ? `<div class="gmail-labels">${
+          card.hasListUnsubscribe
+            ? `<span class="badge badge-gmail badge-unsub">Unsub</span>`
+            : ""
+        }${
+          card.unread
+            ? `<span class="badge badge-gmail badge-unread">Unread</span>`
+            : ""
+        }</div>`
+      : "";
+
   const writeTip = allowWriteActions
     ? writeDryRun
       ? "Dry-run: simulated only"
@@ -459,6 +525,7 @@ function createCardElement(card) {
       </div>
     </div>
 
+    ${gmailBadges}
     <div class="card-summary">${escapeHtml(summary)}</div>
     ${deleteReason}
     ${deleteActions}
@@ -732,12 +799,43 @@ undoBtn.addEventListener("click", async () => {
   }
 });
 
+testGmailBtn.addEventListener("click", async () => {
+  testGmailBtn.disabled = true;
+  append("system", "Testing Gmail IMAP connection (read-only)…");
+  try {
+    const result = await api("/api/gmail/test", {
+      method: "POST",
+      body: "{}",
+    });
+    append(
+      "system",
+      result.ok
+        ? `Gmail OK — inbox has ${result.inboxCount} message(s). Trash path: ${result.trashPath || "[Gmail]/Trash"}.`
+        : `Gmail connection failed (${result.errorCode || "unknown"}): ${result.error}`,
+    );
+  } catch (err) {
+    append("error", String(err.message || err));
+  } finally {
+    testGmailBtn.disabled = false;
+    if (lastStatus) {
+      testGmailBtn.disabled =
+        lastStatus.mailMode === "fixture"
+          ? false
+          : !lastStatus.gmailConfigured;
+    }
+  }
+});
+
 triageBtn.addEventListener("click", async () => {
-  append("system", "Running Gmail triage…");
+  const scope = readScopeOptions();
+  append(
+    "system",
+    `Running Gmail triage (${scope.scope}, last ${scope.lookbackDays}d, limit ${scope.limit})…`,
+  );
   await runAsyncTask({
     button: triageBtn,
     startPath: "/api/triage-async",
-    startBody: { mailbox: "gmail" },
+    startBody: scope,
     onSuccess: (result) => {
       applyBoardFromResult(result);
       const n = Array.isArray(result.cards) ? result.cards.length : 0;

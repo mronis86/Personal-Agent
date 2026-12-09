@@ -1,3 +1,4 @@
+import { gmailTabFromLabels } from "./gmail-labels.js";
 import type {
   CleanupSuggestion,
   ListInboxInput,
@@ -406,7 +407,11 @@ function matches(message: MessageDetail, query?: string): boolean {
 
 function toSummary(m: MessageDetail): MessageSummary {
   const { bodyText: _b, to: _t, ...summary } = m;
-  return summary;
+  const gmailTab = summary.gmailTab ?? gmailTabFromLabels(summary.labels);
+  const hasListUnsubscribe =
+    summary.hasListUnsubscribe ??
+    /unsubscribe/i.test(`${summary.subject} ${summary.snippet} ${m.bodyText}`);
+  return { ...summary, gmailTab, hasListUnsubscribe };
 }
 
 /** Deterministic junk signals (fixture + live heuristic). LLM never invents deletes. */
@@ -435,14 +440,29 @@ export function createFixtureProvider(
     async listMessages(input: ListInboxInput): Promise<MessageSummary[]> {
       // Always return the full fixture set (minus trashed / query misses).
       // MAIL_BATCH_SIZE / MAIL_FETCH_LIMIT must never shrink the sample board.
+      const scope = input.scope ?? "inbox";
       return messages
         .filter((m) => !trashed.has(m.id))
         .filter((m) => matches(m, input.query))
-        .map(toSummary);
+        .map(toSummary)
+        .filter((m) =>
+          scope === "promotions" ? m.gmailTab === "Promotions" : true,
+        );
     },
     async getMessage(messageId: string): Promise<MessageDetail | null> {
       if (trashed.has(messageId)) return null;
-      return messages.find((m) => m.id === messageId) ?? null;
+      const found = messages.find((m) => m.id === messageId);
+      if (!found) return null;
+      return { ...found, ...toSummary(found), bodyText: found.bodyText, to: found.to };
+    },
+    async testConnection() {
+      return {
+        ok: true,
+        inboxCount: messages.filter((m) => !trashed.has(m.id)).length,
+        trashPath: "[Gmail]/Trash",
+        host: "fixture",
+        user: "fixture@example.com",
+      };
     },
     writes: {
       async moveToTrash(messageId: string): Promise<TrashMoveResult> {
@@ -470,12 +490,16 @@ export function heuristicCleanup(
     const labels = message.labels.map((l) => l.toUpperCase());
     const blob = `${message.subject} ${message.snippet}`;
     const protectedSender = PROTECTED_SENDER_RE.test(message.from);
+    const tab = message.gmailTab ?? null;
+    const hasUnsub = Boolean(message.hasListUnsubscribe);
 
     // Never suggest delete for personal / receipts / protected senders.
+    // Primary-tab mail is protected unless it is unmistakably clear junk.
     if (
       protectedSender ||
       labels.some((l) => l.includes("PERSONAL")) ||
-      labels.some((l) => l.includes("PURCHASE"))
+      labels.some((l) => l.includes("PURCHASE")) ||
+      (tab === "Primary" && !CLEAR_JUNK_RE.test(blob))
     ) {
       if (labels.some((l) => l.includes("PURCHASE"))) {
         return {
@@ -495,41 +519,60 @@ export function heuristicCleanup(
     }
 
     const socialNoise =
-      labels.some((l) => l.includes("SOCIAL")) &&
+      (tab === "Social" || labels.some((l) => l.includes("SOCIAL"))) &&
       /notification/i.test(blob);
 
-    if (
-      labels.some((l) => l.includes("PROMOTION")) ||
-      socialNoise ||
-      JUNK_RE.test(blob)
-    ) {
+    const gmailPromoOrSocial = tab === "Promotions" || tab === "Social";
+    const promoLabel = labels.some((l) => l.includes("PROMOTION"));
+
+    if (promoLabel || gmailPromoOrSocial || socialNoise || JUNK_RE.test(blob)) {
       const clearJunk = CLEAR_JUNK_RE.test(blob) || socialNoise;
-      const confidence = clearJunk
-        ? 0.93
-        : labels.some((l) => l.includes("PROMOTION")) &&
-            /sale|% off|unsubscribe|flash|deal/i.test(blob)
-          ? 0.86
-          : 0.68;
+      let confidence = 0.68;
+      let reason = "Soft promo — review before delete.";
+
+      if (clearJunk) {
+        confidence = 0.93;
+        reason =
+          "Expired promo / spam-like / stale notification junk — Suggested delete (heuristic).";
+      } else if (gmailPromoOrSocial && hasUnsub) {
+        // Strong live-Gmail signal: Promotions/Social tab + List-Unsubscribe.
+        confidence = 0.88;
+        reason = `Gmail ${tab} tab with List-Unsubscribe — delete candidate (heuristic).`;
+      } else if (
+        (gmailPromoOrSocial || promoLabel) &&
+        /sale|% off|unsubscribe|flash|deal/i.test(blob)
+      ) {
+        confidence = 0.86;
+        reason = "Promotional junk with low personal value.";
+      } else if (hasUnsub && (promoLabel || gmailPromoOrSocial)) {
+        confidence = 0.82;
+        reason = "Promo/Social + List-Unsubscribe — delete candidate.";
+      } else if (gmailPromoOrSocial) {
+        // Lean toward delete but stay below auto-Suggested-delete without stronger signals.
+        confidence = 0.74;
+        reason = `Gmail ${tab} tab — delete-leaning; review before trash.`;
+      }
 
       if (confidence >= 0.8) {
         return {
           messageId: message.id,
           action: "delete" as const,
-          reason: clearJunk
-            ? "Expired promo / spam-like / stale notification junk — Suggested delete (heuristic)."
-            : "Promotional junk with low personal value.",
+          reason,
           confidence,
         };
       }
       return {
         messageId: message.id,
         action: "unsubscribe" as const,
-        reason: "Soft promo — review before delete.",
-        confidence: 0.62,
+        reason,
+        confidence: Math.min(confidence, 0.72),
       };
     }
 
-    if (labels.some((l) => l.includes("UPDATE")) && !message.unread) {
+    if (
+      (tab === "Updates" || labels.some((l) => l.includes("UPDATE"))) &&
+      !message.unread
+    ) {
       return {
         messageId: message.id,
         action: "archive" as const,

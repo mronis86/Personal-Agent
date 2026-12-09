@@ -417,17 +417,46 @@ export function createAppServer(opts: {
           return;
         }
 
+        if (req.method === "POST" && path === "/api/gmail/test") {
+          const provider = mail.gmail;
+          if (!provider.testConnection) {
+            sendJson(res, 400, {
+              ok: false,
+              error: "Connection test is only available for Gmail.",
+            });
+            return;
+          }
+          const result = await provider.testConnection();
+          // Always 200 so the UI can show errorCode (auth / imap_disabled) clearly.
+          sendJson(res, 200, result);
+          return;
+        }
+
         if (req.method === "POST" && path === "/api/triage") {
           const raw = await readBody(req);
-          const body = JSON.parse(raw || "{}") as { mailbox?: "gmail" | "outlook-web" };
-          const result = await triage.triageMailbox(body.mailbox ?? "gmail");
+          const body = JSON.parse(raw || "{}") as {
+            mailbox?: "gmail" | "outlook-web";
+            lookbackDays?: number;
+            scope?: "inbox" | "promotions";
+            limit?: number;
+          };
+          const result = await triage.triageMailbox(body.mailbox ?? "gmail", undefined, {
+            lookbackDays: body.lookbackDays,
+            scope: body.scope,
+            limit: body.limit,
+          });
           sendJson(res, 200, result);
           return;
         }
 
         if (req.method === "POST" && path === "/api/triage-async") {
           const raw = await readBody(req);
-          const body = JSON.parse(raw || "{}") as { mailbox?: "gmail" | "outlook-web" };
+          const body = JSON.parse(raw || "{}") as {
+            mailbox?: "gmail" | "outlook-web";
+            lookbackDays?: number;
+            scope?: "inbox" | "promotions";
+            limit?: number;
+          };
 
           const taskId = randomUUID();
           const startedAt = Date.now();
@@ -447,8 +476,14 @@ export function createAppServer(opts: {
                 total: 0,
                 percent: 0,
               });
-              const result = await triage.triageMailbox(body.mailbox ?? "gmail", (s) =>
-                applyProgress(taskId, s),
+              const result = await triage.triageMailbox(
+                body.mailbox ?? "gmail",
+                (s) => applyProgress(taskId, s),
+                {
+                  lookbackDays: body.lookbackDays,
+                  scope: body.scope,
+                  limit: body.limit,
+                },
               );
               const t = tasks.get(taskId);
               if (!t) return;

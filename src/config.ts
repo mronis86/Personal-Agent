@@ -34,6 +34,10 @@ const schema = z.object({
   // How many messages to pull from a live mailbox for triage/digest.
   // Fixture mode ignores this and always loads the full sample set.
   MAIL_FETCH_LIMIT: z.coerce.number().int().min(1).max(100).default(50),
+  // Only consider live mail newer than this many days (IMAP SINCE / Gmail newer_than).
+  MAIL_LOOKBACK_DAYS: z.coerce.number().int().min(1).max(365).default(14),
+  // Default scan scope: INBOX (all tabs) or promotions-only bulk cleanup.
+  MAIL_SCOPE: z.enum(["inbox", "promotions"]).default("inbox"),
   MAIL_FETCH_DELAY_MS: z.coerce.number().int().min(0).default(250),
 
   GMAIL_USER: z.string().optional().default(""),
@@ -106,6 +110,8 @@ export function publicConfig(config: AppConfig) {
     llmTimeoutMs: config.LLM_TIMEOUT_MS,
     mailBatchSize: config.MAIL_BATCH_SIZE,
     mailFetchLimit: config.MAIL_FETCH_LIMIT,
+    mailLookbackDays: config.MAIL_LOOKBACK_DAYS,
+    mailScope: config.MAIL_SCOPE,
     gmailConfigured: Boolean(config.GMAIL_USER && config.GMAIL_APP_PASSWORD),
     gmailUserSet: Boolean(config.GMAIL_USER),
     allowWriteActions: config.ALLOW_WRITE_ACTIONS,

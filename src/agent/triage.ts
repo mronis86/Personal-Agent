@@ -8,9 +8,11 @@ import {
   FIXTURES,
   heuristicCleanup,
 } from "../mail/fixtures.js";
+import { displayGmailLabels } from "../mail/gmail-labels.js";
 import type { MailServices } from "../mail/index.js";
 import type {
   CleanupSuggestion,
+  MailScope,
   MailboxId,
   MessageSummary,
 } from "../mail/types.js";
@@ -38,6 +40,11 @@ export type TriageCard = {
   important: boolean;
   deleteReason?: string;
   deleteConfidence?: number;
+  gmailTab?: string | null;
+  gmailLabels?: string[];
+  hasListUnsubscribe?: boolean;
+  unread?: boolean;
+  receivedAt?: string;
 };
 
 /** Structured progress for the dashboard Working bar / kanban streaming. */
@@ -121,11 +128,21 @@ function categorize(messages: MessageSummary[]): Record<string, string[]> {
 
 function categorizeMessage(message: MessageSummary): TriageCardCategory {
   const labels = message.labels.map((l) => l.toUpperCase());
-  if (labels.some((l) => l.includes("PROMOTION"))) return "Promotions";
+  const tab = message.gmailTab;
+  if (tab === "Promotions" || labels.some((l) => l.includes("PROMOTION")))
+    return "Promotions";
   if (labels.some((l) => l.includes("PURCHASE"))) return "Receipts";
-  if (labels.some((l) => l.includes("UPDATE")) || labels.some((l) => l.includes("SOCIAL")))
+  if (
+    tab === "Updates" ||
+    tab === "Forums" ||
+    tab === "Social" ||
+    labels.some((l) => l.includes("UPDATE")) ||
+    labels.some((l) => l.includes("SOCIAL"))
+  ) {
     return "Updates";
+  }
   if (labels.some((l) => l.includes("PERSONAL"))) return "Personal";
+  if (tab === "Primary") return "Personal";
   // First-contact / named people without labels still feel personal when unread.
   if (
     message.unread &&
@@ -341,6 +358,8 @@ export function createTriageTools(
     mailbox?: MailboxId;
     limit?: number;
     query?: string;
+    lookbackDays?: number;
+    scope?: MailScope;
   }> = {
     name: "list_inbox",
     description: "List recent messages (read-only).",
@@ -353,6 +372,8 @@ export function createTriageTools(
         mailbox,
         limit: input.limit ?? resolveMailFetchLimit(config),
         query: input.query,
+        lookbackDays: input.lookbackDays ?? config.MAIL_LOOKBACK_DAYS,
+        scope: input.scope ?? config.MAIL_SCOPE,
       });
       return { ok: true, effect: "read", data: { mailbox, messages } };
     },
@@ -398,13 +419,18 @@ export function createTriageTools(
   async function triageMailbox(
     mailbox: MailboxId = "gmail",
     onStage?: ProgressFn,
+    opts?: { lookbackDays?: number; scope?: MailScope; limit?: number },
   ): Promise<TriageResult> {
     // Fetch limit ≠ LLM batch size. Fixture mode always loads the full sample set.
-    const fetchLimit = resolveMailFetchLimit(config);
+    const fetchLimit = opts?.limit ?? resolveMailFetchLimit(config);
+    const lookbackDays = opts?.lookbackDays ?? config.MAIL_LOOKBACK_DAYS;
+    const scope = opts?.scope ?? config.MAIL_SCOPE;
     const llmBatchSize = Math.max(1, config.MAIL_BATCH_SIZE);
     log.info("triage start", {
       mailbox,
       fetchLimit,
+      lookbackDays,
+      scope,
       llmBatchSize,
       mailMode: config.MAIL_MODE,
       fixtureCount:
@@ -412,7 +438,10 @@ export function createTriageTools(
     });
 
     emit(onStage, {
-      label: `Fetching emails (${mailbox})…`,
+      label:
+        scope === "promotions"
+          ? `Fetching Promotions (${lookbackDays}d)…`
+          : `Fetching inbox (${lookbackDays}d)…`,
       phase: "fetch",
       current: 0,
       total: 0,
@@ -423,6 +452,8 @@ export function createTriageTools(
     const listed = await runTool(listInbox, {
       mailbox,
       limit: fetchLimit,
+      lookbackDays,
+      scope,
     });
     if (!listed.ok) {
       throw new Error(listed.error || "list_inbox failed");
@@ -545,6 +576,11 @@ export function createTriageTools(
         important,
         deleteReason: deleteMetaById[m.id]?.reason,
         deleteConfidence: deleteMetaById[m.id]?.confidence,
+        gmailTab: m.gmailTab ?? null,
+        gmailLabels: displayGmailLabels(m.labels, m.gmailTab),
+        hasListUnsubscribe: Boolean(m.hasListUnsubscribe),
+        unread: m.unread,
+        receivedAt: m.receivedAt,
       });
 
       const elapsedSec = Math.max(0.05, (Date.now() - classifyStarted) / 1000);
@@ -775,6 +811,11 @@ export function createTriageTools(
         important: Boolean(importantById[m.id]),
         deleteReason: meta?.reason,
         deleteConfidence: meta?.confidence,
+        gmailTab: m.gmailTab ?? null,
+        gmailLabels: displayGmailLabels(m.labels, m.gmailTab),
+        hasListUnsubscribe: Boolean(m.hasListUnsubscribe),
+        unread: m.unread,
+        receivedAt: m.receivedAt,
       };
     });
 
@@ -895,8 +936,9 @@ export function createTriageTools(
   const triageMailboxAndSave = async (
     mailbox: MailboxId = "gmail",
     onStage?: ProgressFn,
+    opts?: { lookbackDays?: number; scope?: MailScope; limit?: number },
   ): Promise<TriageResult> => {
-    const result = await triageMailbox(mailbox, onStage);
+    const result = await triageMailbox(mailbox, onStage, opts);
     saveLatestBoard(result);
     return result;
   };

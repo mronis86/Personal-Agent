@@ -27,7 +27,25 @@
             <p class="tag">LAN dashboard · Trash moves opt-in</p>
           </div>
           <div id="status" class="status"></div>
+          <div class="scope-bar" aria-label="Scan scope">
+            <label>
+              Scope
+              <select id="mail-scope">
+                <option value="inbox">INBOX</option>
+                <option value="promotions">Promotions only</option>
+              </select>
+            </label>
+            <label>
+              Days
+              <input id="mail-lookback" type="number" min="1" max="365" value="14" />
+            </label>
+            <label>
+              Limit
+              <input id="mail-fetch-limit" type="number" min="1" max="100" value="50" />
+            </label>
+          </div>
           <div class="actions">
+            <button id="btn-test-gmail" type="button" class="secondary">Test Gmail connection</button>
             <button id="btn-triage" type="button">Triage Gmail</button>
             <button id="btn-digest" type="button">Run digest now</button>
             <button id="btn-undo" type="button" class="secondary" disabled title="Nothing to undo">Undo</button>
