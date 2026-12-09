@@ -87,8 +87,21 @@ export function createMailActions(config: AppConfig, mail: MailServices) {
     const gate = writesEnabled();
     if (!gate.ok) return { ok: false as const, error: gate.error, results: [] };
 
+    // Idempotent: already-trashed IDs succeed without a second IMAP move.
+    const already = audit.getSuppressedTrashIds();
     const results = [];
     for (const item of items) {
+      if (already.has(item.messageId)) {
+        results.push({
+          ok: true as const,
+          messageId: item.messageId,
+          sender: item.sender,
+          subject: item.subject,
+          dryRun: config.WRITE_DRY_RUN,
+          alreadyTrashed: true,
+        });
+        continue;
+      }
       results.push(await trashOne(item));
     }
 
@@ -193,6 +206,7 @@ export function createMailActions(config: AppConfig, mail: MailServices) {
     undoLast,
     getUndoBatch: audit.getUndoBatch,
     readRecentAudit: audit.readRecentAudit,
+    getSuppressedTrashIds: audit.getSuppressedTrashIds,
   };
 }
 

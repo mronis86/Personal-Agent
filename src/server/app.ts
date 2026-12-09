@@ -251,7 +251,35 @@ export function createAppServer(opts: {
             vote: body.vote,
           });
 
-          sendJson(res, 200, { ok: true });
+          const categoryChanged =
+            body.correctedCategory !== body.originalCategory ||
+            body.correctedAction !== body.originalAction;
+          let cards = triage.getLatestBoard()?.cards ?? [];
+          if (categoryChanged || body.important != null) {
+            const why =
+              body.correctedAction === "delete"
+                ? ["User moved to Suggested delete"]
+                : body.correctedAction === "keep"
+                  ? ["User kept — trained as not-delete"]
+                  : undefined;
+            cards = triage.patchBoardCards([
+              {
+                messageId: body.messageId,
+                category: body.correctedCategory as any,
+                action: body.correctedAction as any,
+                important: Boolean(body.important),
+                ...(why
+                  ? {
+                      whySignals: why,
+                      deleteReason:
+                        body.correctedAction === "delete" ? why[0] : undefined,
+                    }
+                  : {}),
+              },
+            ]);
+          }
+
+          sendJson(res, 200, { ok: true, cards });
           return;
         }
 
@@ -328,7 +356,15 @@ export function createAppServer(opts: {
             important: false,
             vote: "down",
           });
-          sendJson(res, 200, { ok: true });
+          const cards = triage.patchBoardCards([
+            {
+              messageId: body.messageId,
+              category: "Other",
+              action: "keep",
+              whySignals: ["User kept — trained as not-delete"],
+            },
+          ]);
+          sendJson(res, 200, { ok: true, cards });
           return;
         }
 
@@ -361,7 +397,12 @@ export function createAppServer(opts: {
             return;
           }
 
+          const okIds = (result.results || [])
+            .filter((r) => r.ok)
+            .map((r) => r.messageId);
+
           for (const it of items) {
+            if (!okIds.includes(it.messageId)) continue;
             await triage.recordFeedback({
               messageId: it.messageId,
               sender: it.sender,
@@ -374,18 +415,17 @@ export function createAppServer(opts: {
             });
           }
 
-          // Drop deleted cards from persisted board.
-          const board = triage.getLatestBoard();
-          if (board?.cards?.length) {
-            const removed = new Set(items.map((i) => i.messageId));
-            const nextCards = board.cards.filter((c) => !removed.has(c.messageId));
-            // Re-save via a lightweight write using record path internals:
-            // triageMailboxAndSave isn't available; use chat-less persist by
-            // calling getLatestBoard + filesystem via a dedicated helper.
-            triage.saveLatestBoardCards(nextCards);
-          }
+          // Drop only successfully deleted cards from persisted board.
+          const cards =
+            okIds.length > 0
+              ? triage.removeCardsFromBoard(okIds)
+              : triage.getLatestBoard()?.cards ?? [];
 
-          sendJson(res, 200, result);
+          sendJson(res, 200, {
+            ...result,
+            cards,
+            removedIds: okIds,
+          });
           return;
         }
 

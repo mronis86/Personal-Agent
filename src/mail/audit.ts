@@ -75,7 +75,41 @@ export function createAuditStore(config: AppConfig) {
     }
   }
 
-  return { appendAudit, setUndoBatch, getUndoBatch, readRecentAudit, auditPath };
+  /**
+   * Message IDs whose latest audit action is trash (real or dry-run).
+   * Used to keep deleted cards off the board after refresh / re-triage until restored.
+   */
+  function getSuppressedTrashIds(): Set<string> {
+    const suppressed = new Set<string>();
+    if (!existsSync(auditPath)) return suppressed;
+    try {
+      const lines = readFileSync(auditPath, "utf8")
+        .split(/\r?\n/)
+        .filter(Boolean);
+      for (const line of lines) {
+        try {
+          const entry = JSON.parse(line) as AuditEntry;
+          if (!entry?.messageId) continue;
+          if (entry.action === "trash") suppressed.add(entry.messageId);
+          else if (entry.action === "restore") suppressed.delete(entry.messageId);
+        } catch {
+          // skip bad lines
+        }
+      }
+    } catch {
+      return suppressed;
+    }
+    return suppressed;
+  }
+
+  return {
+    appendAudit,
+    setUndoBatch,
+    getUndoBatch,
+    readRecentAudit,
+    getSuppressedTrashIds,
+    auditPath,
+  };
 }
 
 export type AuditStore = ReturnType<typeof createAuditStore>;
