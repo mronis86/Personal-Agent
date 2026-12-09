@@ -623,6 +623,37 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
   margin-bottom: 0.45rem;
 }
 
+.toast-host {
+  position: fixed;
+  left: 50%;
+  bottom: 1.25rem;
+  transform: translateX(-50%);
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  width: min(420px, calc(100vw - 1.5rem));
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
+  padding: 0.65rem 0.9rem;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 12px 28px rgba(28, 25, 23, 0.14);
+  font-size: 0.92rem;
+  line-height: 1.35;
+  animation: toast-in 160ms ease-out;
+}
+.toast-ok { border-color: #99f6e4; background: #f0fdfa; }
+.toast-warn { border-color: #fcd34d; background: #fffbeb; }
+.toast-err { border-color: #fecaca; background: #fef2f2; color: var(--err); }
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
 @media (max-width: 720px) {
   main { padding: 0.5rem; }
   .topbar { align-items: flex-start; }

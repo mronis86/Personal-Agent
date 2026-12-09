@@ -43,6 +43,8 @@ let allCards = [];
 let activeBoardTab = localStorage.getItem("boardTab") || "Primary";
 let selectedScope = localStorage.getItem("mailScope") || "primary";
 let lastConn = null;
+let actionInFlight = false;
+const toastHost = document.getElementById("toast-host");
 
 // Idle: never show the working indicator.
 workIndicator.hidden = true;
@@ -51,6 +53,24 @@ chatDrawer.hidden = true;
 function append(role, text) {
   logEl.textContent += `\n[${role}]\n${text}\n`;
   logEl.scrollTop = logEl.scrollHeight;
+}
+
+function showToast(message, kind = "ok") {
+  if (!toastHost || !message) return;
+  const el = document.createElement("div");
+  el.className = `toast toast-${kind}`;
+  el.setAttribute("role", "status");
+  el.textContent = message;
+  toastHost.appendChild(el);
+  window.setTimeout(() => {
+    el.remove();
+  }, kind === "err" ? 5500 : 3200);
+}
+
+function applyServerCards(cards) {
+  if (!Array.isArray(cards)) return false;
+  renderBoard(cards);
+  return true;
 }
 
 async function api(path, options = {}) {
@@ -685,11 +705,16 @@ boardEl.addEventListener("change", async (e) => {
   if (!cardEl) return;
 
   if (target.classList.contains("important-toggle")) {
+    if (actionInFlight) {
+      target.checked = !target.checked;
+      return;
+    }
     const importantBadge = cardEl.querySelector("[data-important-badge]");
     if (importantBadge) importantBadge.hidden = !target.checked;
     const payload = cardPayload(cardEl);
+    actionInFlight = true;
     try {
-      await api("/api/feedback", {
+      const result = await api("/api/feedback", {
         method: "POST",
         body: JSON.stringify({
           ...payload,
@@ -699,14 +724,20 @@ boardEl.addEventListener("change", async (e) => {
           vote: "up",
         }),
       });
-      append(
-        "system",
-        target.checked
-          ? "Marked important (sender protected from Suggested delete over time)."
-          : "Cleared important flag.",
-      );
+      if (Array.isArray(result.cards)) applyServerCards(result.cards);
+      const msg = target.checked
+        ? "Marked important (sender protected from Suggested delete over time)."
+        : "Cleared important flag.";
+      showToast(msg, "ok");
+      append("system", msg);
     } catch (err) {
-      append("error", String(err.message || err));
+      target.checked = !target.checked;
+      if (importantBadge) importantBadge.hidden = !target.checked;
+      const msg = String(err.message || err);
+      showToast(msg, "err");
+      append("error", msg);
+    } finally {
+      actionInFlight = false;
     }
   }
 });
@@ -723,9 +754,13 @@ function cardPayload(cardEl) {
 
 function openDeleteConfirm(items) {
   pendingDeleteItems = items;
-  deleteConfirmSummary.textContent = `Move ${items.length} email${
-    items.length === 1 ? "" : "s"
-  } to Trash?`;
+  deleteConfirmSummary.textContent = writeDryRun
+    ? `Dry-run: simulate moving ${items.length} email${
+        items.length === 1 ? "" : "s"
+      } to Trash? (no IMAP change)`
+    : `Move ${items.length} email${
+        items.length === 1 ? "" : "s"
+      } to Trash?`;
   deleteConfirmList.innerHTML = items
     .slice(0, 40)
     .map(
@@ -736,72 +771,108 @@ function openDeleteConfirm(items) {
   if (items.length > 40) {
     deleteConfirmList.innerHTML += `<li>…and ${items.length - 40} more</li>`;
   }
+  const hint = deleteConfirm.querySelector(".hint");
+  if (hint) {
+    hint.textContent = writeDryRun
+      ? "WRITE_DRY_RUN is on — cards leave the board, but Gmail is not changed."
+      : "Moves to Gmail Trash (recoverable ~30 days). Never permanently expunges.";
+  }
   deleteConfirm.showModal();
 }
 
 async function runDeletes(items) {
-  if (!items.length) return;
+  if (!items.length || actionInFlight) return;
+  actionInFlight = true;
+  deleteAllBtn.disabled = true;
   try {
     const result = await api("/api/mail/delete", {
       method: "POST",
       body: JSON.stringify({ items }),
     });
     const okIds = new Set(
-      (result.results || []).filter((r) => r.ok).map((r) => r.messageId),
+      (result.removedIds ||
+        (result.results || []).filter((r) => r.ok).map((r) => r.messageId)),
     );
-    for (const id of okIds) {
-      document.querySelector(`.card[data-message-id="${CSS.escape(id)}"]`)?.remove();
+    const failed = (result.results || []).filter((r) => !r.ok);
+
+    if (Array.isArray(result.cards)) {
+      applyServerCards(result.cards);
+    } else {
+      allCards = allCards.filter((c) => !okIds.has(c.messageId));
+      renderBoard(allCards);
     }
-    ensureEmptyPlaceholders();
-    updateDeleteAllButton();
+
     updateUndoButton(Boolean(result.undoneAvailable));
-    append(
-      "system",
-      result.dryRun
-        ? `Dry-run: simulated trash for ${okIds.size} message(s).`
-        : `Moved ${okIds.size} message(s) to Trash (recoverable ~30 days).`,
-    );
+    const msg = result.dryRun
+      ? `Dry-run: simulated trash for ${okIds.size} message(s) — Gmail unchanged.`
+      : `Moved ${okIds.size} message(s) to Trash (recoverable ~30 days).`;
+    showToast(msg, result.dryRun ? "warn" : "ok");
+    append("system", msg);
+    if (failed.length) {
+      const failMsg = `${failed.length} delete(s) failed.`;
+      showToast(failMsg, "err");
+      append("error", failMsg);
+    }
   } catch (err) {
-    append("error", String(err.message || err));
+    const msg = String(err.message || err);
+    showToast(msg, "err");
+    append("error", msg);
+  } finally {
+    actionInFlight = false;
+    updateDeleteAllButton();
   }
 }
 
 boardEl.addEventListener("click", async (e) => {
   const keepBtn = e.target.closest?.("[data-keep-btn]");
   if (keepBtn) {
+    if (actionInFlight) return;
     const cardEl = keepBtn.closest(".card");
     if (!cardEl) return;
     const payload = cardPayload(cardEl);
+    actionInFlight = true;
+    keepBtn.disabled = true;
     try {
-      await api("/api/mail/keep", {
+      const result = await api("/api/mail/keep", {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      const mid = cardEl.dataset.messageId;
-      const idx = allCards.findIndex((c) => c.messageId === mid);
-      if (idx >= 0) {
-        allCards[idx] = {
-          ...allCards[idx],
-          category: "Other",
-          action: "keep",
-          whySignals: ["User kept — trained as not-delete"],
-        };
+      if (!applyServerCards(result.cards)) {
+        const mid = cardEl.dataset.messageId;
+        const idx = allCards.findIndex((c) => c.messageId === mid);
+        if (idx >= 0) {
+          allCards[idx] = {
+            ...allCards[idx],
+            category: "Other",
+            action: "keep",
+            whySignals: ["User kept — trained as not-delete"],
+          };
+        }
+        renderBoard(allCards);
       }
-      renderBoard(allCards);
-      append("system", `Kept ${escapeHtml(payload.sender)} — trained as not-delete.`);
+      const msg = `Kept ${payload.sender} — trained as not-delete.`;
+      showToast(msg, "ok");
+      append("system", msg);
     } catch (err) {
-      append("error", String(err.message || err));
+      const msg = String(err.message || err);
+      showToast(msg, "err");
+      append("error", msg);
+    } finally {
+      actionInFlight = false;
     }
     return;
   }
 
   const moveDeleteBtn = e.target.closest?.("[data-move-delete-btn]");
   if (moveDeleteBtn) {
+    if (actionInFlight) return;
     const cardEl = moveDeleteBtn.closest(".card");
     if (!cardEl) return;
     const payload = cardPayload(cardEl);
+    actionInFlight = true;
+    moveDeleteBtn.disabled = true;
     try {
-      await api("/api/feedback", {
+      const result = await api("/api/feedback", {
         method: "POST",
         body: JSON.stringify({
           ...payload,
@@ -810,29 +881,41 @@ boardEl.addEventListener("click", async (e) => {
           vote: "down",
         }),
       });
-      const mid = cardEl.dataset.messageId;
-      const idx = allCards.findIndex((c) => c.messageId === mid);
-      if (idx >= 0) {
-        allCards[idx] = {
-          ...allCards[idx],
-          category: "Delete",
-          action: "delete",
-          whySignals: ["User moved to Suggested delete"],
-          deleteReason: "User moved to Suggested delete",
-        };
+      if (!applyServerCards(result.cards)) {
+        const mid = cardEl.dataset.messageId;
+        const idx = allCards.findIndex((c) => c.messageId === mid);
+        if (idx >= 0) {
+          allCards[idx] = {
+            ...allCards[idx],
+            category: "Delete",
+            action: "delete",
+            whySignals: ["User moved to Suggested delete"],
+            deleteReason: "User moved to Suggested delete",
+          };
+        }
+        renderBoard(allCards);
       }
-      renderBoard(allCards);
-      append("system", `Moved to Suggested delete — trained for ${escapeHtml(payload.sender)}.`);
+      const msg = `Moved to Suggested delete — trained for ${payload.sender}.`;
+      showToast(msg, "ok");
+      append("system", msg);
     } catch (err) {
-      append("error", String(err.message || err));
+      const msg = String(err.message || err);
+      showToast(msg, "err");
+      append("error", msg);
+    } finally {
+      actionInFlight = false;
     }
     return;
   }
 
   const deleteBtn = e.target.closest?.("[data-delete-btn]");
   if (deleteBtn) {
+    if (actionInFlight) return;
     if (!allowWriteActions) {
-      append("error", "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.");
+      const msg =
+        "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.";
+      showToast(msg, "err");
+      append("error", msg);
       return;
     }
     const cardEl = deleteBtn.closest(".card");
@@ -843,6 +926,7 @@ boardEl.addEventListener("click", async (e) => {
 
   const btn = e.target.closest?.(".thumb-btn");
   if (!btn) return;
+  if (actionInFlight) return;
 
   const vote = btn.dataset.vote;
   const cardEl = btn.closest(".card");
@@ -855,8 +939,10 @@ boardEl.addEventListener("click", async (e) => {
   const correctedAction = bucket === "delete" ? "delete" : "keep";
   const important = Boolean(importantToggle?.checked);
 
+  actionInFlight = true;
+  btn.disabled = true;
   try {
-    await api("/api/feedback", {
+    const result = await api("/api/feedback", {
       method: "POST",
       body: JSON.stringify({
         messageId: cardEl.dataset.messageId,
@@ -869,18 +955,27 @@ boardEl.addEventListener("click", async (e) => {
         vote,
       }),
     });
-    append(
-      "system",
-      `Saved feedback: ${escapeHtml(correctedCategory)} / ${escapeHtml(correctedAction)}`,
-    );
+    if (Array.isArray(result.cards)) applyServerCards(result.cards);
+    const msg = `Saved feedback: ${correctedCategory} / ${correctedAction}`;
+    showToast(msg, "ok");
+    append("system", msg);
   } catch (err) {
-    append("error", String(err.message || err));
+    const msg = String(err.message || err);
+    showToast(msg, "err");
+    append("error", msg);
+  } finally {
+    actionInFlight = false;
+    btn.disabled = false;
   }
 });
 
 deleteAllBtn.addEventListener("click", () => {
+  if (actionInFlight) return;
   if (!allowWriteActions) {
-    append("error", "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.");
+    const msg =
+      "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.";
+    showToast(msg, "err");
+    append("error", msg);
     return;
   }
   const items = [...document.querySelectorAll("#col-Delete .card")].map(cardPayload);
@@ -899,22 +994,31 @@ deleteConfirm.addEventListener("close", async () => {
 });
 
 undoBtn.addEventListener("click", async () => {
+  if (actionInFlight) return;
   if (!allowWriteActions) {
-    append("error", "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.");
+    const msg =
+      "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.";
+    showToast(msg, "err");
+    append("error", msg);
     return;
   }
+  actionInFlight = true;
+  undoBtn.disabled = true;
   try {
     const result = await api("/api/mail/undo", { method: "POST", body: "{}" });
     updateUndoButton(false);
-    append(
-      "system",
-      result.dryRun
-        ? "Dry-run undo recorded (no IMAP restore)."
-        : "Undo complete — restored last Trash batch to Inbox.",
-    );
-    // Refresh board from server so restored messages can reappear on next triage.
+    const msg = result.dryRun
+      ? "Dry-run undo recorded (no IMAP restore). Re-triage to refresh."
+      : "Undo complete — restored last Trash batch. Re-triage to see messages.";
+    showToast(msg, result.dryRun ? "warn" : "ok");
+    append("system", msg);
   } catch (err) {
-    append("error", String(err.message || err));
+    const msg = String(err.message || err);
+    showToast(msg, "err");
+    append("error", msg);
+    updateUndoButton(true);
+  } finally {
+    actionInFlight = false;
   }
 });
 

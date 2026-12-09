@@ -256,12 +256,41 @@ export function createTriageTools(
   };
 
   const feedbackPath = join(config.stateDir, "feedback.json");
+  const auditPath = join(config.stateDir, "audit.jsonl");
   let writeQueue: Promise<void> = Promise.resolve();
 
   function normalizeSender(sender: string): string {
     const s = sender.trim().toLowerCase();
     const m = /<([^>]+)>/.exec(s);
     return (m?.[1] ?? s).trim();
+  }
+
+  /** Latest trash wins; restore clears. Includes dry-run so simulated deletes stay off the board. */
+  function readSuppressedTrashIds(): Set<string> {
+    const suppressed = new Set<string>();
+    if (!existsSync(auditPath)) return suppressed;
+    try {
+      const lines = readFileSync(auditPath, "utf8")
+        .split(/\r?\n/)
+        .filter(Boolean);
+      for (const line of lines) {
+        try {
+          const entry = JSON.parse(line) as {
+            action?: string;
+            messageId?: string;
+          };
+          if (!entry?.messageId) continue;
+          if (entry.action === "trash") suppressed.add(entry.messageId);
+          else if (entry.action === "restore")
+            suppressed.delete(entry.messageId);
+        } catch {
+          // skip bad lines
+        }
+      }
+    } catch {
+      return suppressed;
+    }
+    return suppressed;
   }
 
   function readFeedbackEntries(): FeedbackEntry[] {
@@ -490,7 +519,14 @@ export function createTriageTools(
       throw new Error(listed.error || "list_inbox failed");
     }
 
-    const messages = (listed.data as { messages: MessageSummary[] }).messages;
+    const listedMessages = (listed.data as { messages: MessageSummary[] })
+      .messages;
+    // Hide messages already moved to Trash (or dry-run trashed) until undo/restore.
+    const suppressed = readSuppressedTrashIds();
+    const messages =
+      suppressed.size === 0
+        ? listedMessages
+        : listedMessages.filter((m) => !suppressed.has(m.id));
     const total = messages.length;
 
     emit(onStage, {
@@ -941,7 +977,7 @@ export function createTriageTools(
     }
   }
 
-  function saveLatestBoardCards(cards: TriageCard[]) {
+  function saveLatestBoardCards(cards: TriageCard[]): TriageCard[] {
     const existing = getLatestBoard();
     const payload: SavedBoard = {
       savedAt: new Date().toISOString(),
@@ -951,6 +987,8 @@ export function createTriageTools(
       source: existing?.source ?? "board",
       cards,
       fetchedCount: cards.length,
+      scope: existing?.scope,
+      tabCounts: tabCountsFromCards(cards),
       ...boardMeta(),
     };
     try {
@@ -958,6 +996,49 @@ export function createTriageTools(
     } catch (err) {
       log.warn("failed to persist latest board cards", { error: String(err) });
     }
+    return cards;
+  }
+
+  function removeCardsFromBoard(messageIds: string[]): TriageCard[] {
+    const board = getLatestBoard();
+    if (!board?.cards?.length) return [];
+    const removed = new Set(messageIds);
+    const next = board.cards.filter((c) => !removed.has(c.messageId));
+    if (next.length === board.cards.length) return board.cards;
+    return saveLatestBoardCards(next);
+  }
+
+  function patchBoardCards(
+    patches: Array<{
+      messageId: string;
+      category?: TriageCardCategory;
+      action?: TriageCardAction;
+      important?: boolean;
+      whySignals?: string[];
+      deleteReason?: string;
+    }>,
+  ): TriageCard[] {
+    const board = getLatestBoard();
+    if (!board?.cards?.length) return [];
+    const byId = new Map(patches.map((p) => [p.messageId, p] as const));
+    let changed = false;
+    const next = board.cards.map((card) => {
+      const patch = byId.get(card.messageId);
+      if (!patch) return card;
+      changed = true;
+      return {
+        ...card,
+        ...(patch.category != null ? { category: patch.category } : {}),
+        ...(patch.action != null ? { action: patch.action } : {}),
+        ...(patch.important != null ? { important: patch.important } : {}),
+        ...(patch.whySignals != null ? { whySignals: patch.whySignals } : {}),
+        ...(patch.deleteReason != null
+          ? { deleteReason: patch.deleteReason }
+          : {}),
+      };
+    });
+    if (!changed) return board.cards;
+    return saveLatestBoardCards(next);
   }
 
   function getLatestBoard(): SavedBoard | null {
@@ -1103,6 +1184,8 @@ export function createTriageTools(
     recordFeedback,
     getLatestBoard,
     saveLatestBoardCards,
+    removeCardsFromBoard,
+    patchBoardCards,
     getCategoryModel: categoryStore.getModel,
     upsertCustomCategory: categoryStore.upsertCustom,
     removeCustomCategory: categoryStore.removeCustom,
