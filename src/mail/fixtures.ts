@@ -19,7 +19,7 @@ export const FIXTURE_SET_VERSION = "fixtures-v5-sender-groups-37";
 /**
  * ~37 diverse fake messages for fixture mode / board demos.
  * All addresses use example.com / example.org / example.net.
- * Includes Amazon-like order vs message clusters for By-sender demos.
+ * Includes Amazon-like order vs message clusters for Sender Search demos.
  */
 const FIXTURES: MessageDetail[] = [
   // --- Personal / actionable ---

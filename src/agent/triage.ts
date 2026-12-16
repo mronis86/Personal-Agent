@@ -59,7 +59,7 @@ export type TriageCard = {
   gmailLabels?: string[];
   hasListUnsubscribe?: boolean;
   listUnsubscribeUrl?: string | null;
-  /** Deterministic sender subtype for By-sender grouping */
+  /** Deterministic sender subtype for Sender Search grouping */
   senderSubtype?: SenderSubtype;
   unread?: boolean;
   receivedAt?: string;

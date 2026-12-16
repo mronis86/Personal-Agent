@@ -658,26 +658,58 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.45rem;
-  margin: 0.35rem 0 0.65rem;
+  gap: 0.55rem 0.75rem;
+  margin: 0.45rem 0 0.75rem;
+  padding: 0.55rem 0.7rem;
+  background: rgba(255, 253, 248, 0.9);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.board-view-label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.05rem;
+  min-width: 5.5rem;
+}
+.board-view-title {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.board-view-tab-hint {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.view-seg {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #fff;
 }
 .view-btn {
-  background: #fff;
+  background: transparent;
   color: var(--ink);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 0.35rem 0.75rem;
-  font-size: 0.85rem;
+  border: 0;
+  border-radius: 0;
+  padding: 0.45rem 0.95rem;
+  font-size: 0.88rem;
+  font-weight: 500;
+}
+.view-btn + .view-btn {
+  border-left: 1px solid var(--line);
 }
 .view-btn.active {
   background: #134e4a;
   color: #fff;
-  border-color: #134e4a;
 }
 .sender-group-summary {
   color: var(--muted);
   font-size: 0.82rem;
-  margin-left: 0.25rem;
+  margin-left: auto;
 }
 .sender-board {
   flex: 1;

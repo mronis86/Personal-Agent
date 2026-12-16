@@ -53,6 +53,7 @@ const senderGroupList = document.getElementById("sender-group-list");
 const senderGroupSummary = document.getElementById("sender-group-summary");
 const viewColumnsBtn = document.getElementById("view-columns");
 const viewSenderBtn = document.getElementById("view-sender");
+const boardViewTabHint = document.getElementById("board-view-tab-hint");
 
 // Idle: never show the working indicator.
 workIndicator.hidden = true;
@@ -808,8 +809,17 @@ function syncBoardViewUi() {
   const isSender = boardView === "sender";
   if (boardTwo) boardTwo.hidden = isSender;
   if (boardSender) boardSender.hidden = !isSender;
-  if (viewColumnsBtn) viewColumnsBtn.classList.toggle("active", !isSender);
-  if (viewSenderBtn) viewSenderBtn.classList.toggle("active", isSender);
+  if (viewColumnsBtn) {
+    viewColumnsBtn.classList.toggle("active", !isSender);
+    viewColumnsBtn.setAttribute("aria-pressed", isSender ? "false" : "true");
+  }
+  if (viewSenderBtn) {
+    viewSenderBtn.classList.toggle("active", isSender);
+    viewSenderBtn.setAttribute("aria-pressed", isSender ? "true" : "false");
+  }
+  if (boardViewTabHint) {
+    boardViewTabHint.textContent = `for ${activeBoardTab}`;
+  }
 }
 
 function setBoardView(view) {

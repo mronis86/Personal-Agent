@@ -33,7 +33,7 @@ const schema = z.object({
   MAIL_BATCH_SIZE: z.coerce.number().int().min(1).max(50).default(5),
   // How many messages to pull from a live mailbox for triage/digest / sender grouping.
   // Fixture mode ignores this and always loads the full sample set.
-  // Default 200 so By-sender clustering sees a useful slice; LLM still uses MAIL_BATCH_SIZE.
+  // Default 200 so Sender Search clustering sees a useful slice; LLM still uses MAIL_BATCH_SIZE.
   MAIL_FETCH_LIMIT: z.coerce.number().int().min(1).max(500).default(200),
   // Only consider live mail newer than this many days (IMAP SINCE / Gmail newer_than).
   MAIL_LOOKBACK_DAYS: z.coerce.number().int().min(1).max(365).default(14),

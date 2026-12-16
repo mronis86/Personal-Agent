@@ -1,5 +1,5 @@
 /**
- * Sender + subtype clustering for the "By sender" board view.
+ * Sender + subtype clustering for the "Sender Search" board mode.
  *
  * Heuristics (deterministic, documented for PR / operators):
  *

@@ -203,12 +203,16 @@ describe("bulk delete updates persisted board (group-sized)", () => {
 });
 
 describe("frontend by-sender helpers", () => {
-  it("app.js includes By sender view and group delete affordances", () => {
+  it("app.js includes Sender Search view and group delete affordances", () => {
     const src = readFileSync(join(process.cwd(), "public/app.js"), "utf8");
     expect(src).toMatch(/clusterCardsBySender/);
     expect(src).toMatch(/data-group-delete/);
     expect(src).toMatch(/boardView/);
     expect(src).toMatch(/groupCount/);
+    const html = readFileSync(join(process.cwd(), "public/index.html"), "utf8");
+    expect(html).toMatch(/>Sender Search</);
+    expect(html).toMatch(/>Keep \/ Delete</);
+    expect(html).not.toMatch(/>By sender</);
   });
 
   it("fixture provider exposes Amazon listUnsubscribeUrl on promo", async () => {

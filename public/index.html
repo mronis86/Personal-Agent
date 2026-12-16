@@ -42,7 +42,7 @@
               Days
               <input id="mail-lookback" type="number" min="1" max="365" value="14" />
             </label>
-            <label class="mini-field">
+            <label class="mini-field" title="Messages fetched per triage (default 200 for Sender Search)">
               Limit
               <input id="mail-fetch-limit" type="number" min="1" max="500" value="200" />
             </label>
@@ -96,9 +96,15 @@
           <ul id="digest-important" class="digest-important"></ul>
         </section>
 
-        <div class="board-view-bar" role="group" aria-label="Board view">
-          <button type="button" class="view-btn active" data-board-view="columns" id="view-columns">Keep / Delete</button>
-          <button type="button" class="view-btn" data-board-view="sender" id="view-sender">By sender</button>
+        <div class="board-view-bar">
+          <div class="board-view-label">
+            <span class="board-view-title">Board mode</span>
+            <span id="board-view-tab-hint" class="board-view-tab-hint">for Primary</span>
+          </div>
+          <div class="view-seg" role="group" aria-label="Board mode for current Gmail tab">
+            <button type="button" class="view-btn active" data-board-view="columns" id="view-columns" aria-pressed="true">Keep / Delete</button>
+            <button type="button" class="view-btn" data-board-view="sender" id="view-sender" aria-pressed="false">Sender Search</button>
+          </div>
           <span id="sender-group-summary" class="sender-group-summary" hidden></span>
         </div>
 
@@ -120,8 +126,11 @@
               <div class="column-cards" id="col-Delete"></div>
             </section>
           </div>
-          <div id="board-sender" class="sender-board" aria-label="By sender groups" hidden>
-            <p class="column-hint">Clustered by sender + subtype (Orders, Shipping, Receipts, Promo, Other). Expand for cards. Delete all still uses Trash-only + confirm.</p>
+          <div id="board-sender" class="sender-board" aria-label="Sender Search groups" hidden>
+            <p class="column-hint">
+              Sender Search for this Gmail tab: groups by sender name + subtype (Orders, Shipping, Receipts, Promo, Other) with email counts.
+              Fetches up to the Limit control (default 200). Expand for cards; Unsubscribe opens the List-Unsubscribe link; Delete all uses Trash-only + confirm.
+            </p>
             <div id="sender-group-list" class="sender-group-list"></div>
           </div>
         </div>
