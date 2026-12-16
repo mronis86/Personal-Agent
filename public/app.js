@@ -44,6 +44,10 @@ let activeBoardTab = localStorage.getItem("boardTab") || "Primary";
 let selectedScope = localStorage.getItem("mailScope") || "primary";
 let boardView = localStorage.getItem("boardView") || "columns";
 let expandedGroupKeys = new Set();
+/** Per-email selection in Sender Search (messageId). */
+let selectedMessageIds = new Set();
+/** Expanded email preview rows in Sender Search (messageId). */
+let expandedMessageIds = new Set();
 /** Newest-first offset for multi-batch Sender Search / triage. */
 let fetchOffset = 0;
 let triageHasMore = false;
@@ -853,6 +857,22 @@ const MARKETING_LABELS = new Set([
 ]);
 const EXAMPLE_ROOTS = new Set(["example.com", "example.org", "example.net"]);
 const LOW_VOLUME_BUCKET_KEY = "__other_low_volume__";
+const BRAND_LABELS = {
+  google: "Google",
+  amazon: "Amazon",
+  creditkarma: "Credit Karma",
+  youtube: "YouTube",
+  microsoft: "Microsoft",
+  apple: "Apple",
+  facebook: "Facebook",
+  meta: "Meta",
+  linkedin: "LinkedIn",
+  netflix: "Netflix",
+  paypal: "PayPal",
+  ebay: "eBay",
+  walmart: "Walmart",
+  target: "Target",
+};
 
 function registrableDomainClient(domain) {
   const d = String(domain || "")
@@ -894,6 +914,61 @@ function brandsAlignClient(a, b) {
   return false;
 }
 
+function brandLabelFromTokenClient(token) {
+  const t = normalizeBrandTokenClient(token);
+  if (!t) return "(unknown)";
+  if (BRAND_LABELS[t]) return BRAND_LABELS[t];
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+function isExactOrDomainStyleBrandClient(name, brandToken) {
+  const tok = normalizeBrandTokenClient(name);
+  const token = normalizeBrandTokenClient(brandToken);
+  if (!tok || !token) return false;
+  if (tok === token) return true;
+  return tok === `${token}com` || tok === `${token}net` || tok === `${token}org`;
+}
+
+function isProductLineNameClient(name, brandToken) {
+  const tok = normalizeBrandTokenClient(name);
+  const token = normalizeBrandTokenClient(brandToken);
+  if (!tok || !token || token.length < 4) return false;
+  if (tok === token) return false;
+  return tok.includes(token);
+}
+
+function preferBrandDisplayNameClient(names, brandToken, domain) {
+  const token = normalizeBrandTokenClient(brandToken);
+  const cleaned = names
+    .map((n) => String(n || "").trim())
+    .filter((n) => n && !n.includes("@"));
+  if (!cleaned.length) return brandLabelFromTokenClient(token);
+  const exact = cleaned.filter((n) =>
+    isExactOrDomainStyleBrandClient(n, token),
+  );
+  if (exact.length) {
+    if (BRAND_LABELS[token]) return BRAND_LABELS[token];
+    exact.sort((a, b) => {
+      const space = (b.includes(" ") ? 1 : 0) - (a.includes(" ") ? 1 : 0);
+      if (space !== 0) return space;
+      return a.length - b.length;
+    });
+    return exact[0];
+  }
+  const productLines = cleaned.filter((n) =>
+    isProductLineNameClient(n, token),
+  );
+  if (productLines.length && !SHARED_MAIL_HOSTS.has(domain) && token) {
+    return brandLabelFromTokenClient(token);
+  }
+  cleaned.sort((a, b) => {
+    const space = (b.includes(" ") ? 1 : 0) - (a.includes(" ") ? 1 : 0);
+    if (space !== 0) return space;
+    return b.length - a.length;
+  });
+  return cleaned[0];
+}
+
 function parseSenderClient(from) {
   const raw = String(from || "").trim();
   const angle = /^(.*?)\s*<([^>]+)>\s*$/.exec(raw);
@@ -930,14 +1005,20 @@ function parseSenderClient(from) {
   }
   const prettyName =
     displayName ||
-    (brandFromDomain
-      ? brandFromDomain.charAt(0).toUpperCase() + brandFromDomain.slice(1)
-      : "") ||
+    brandLabelFromTokenClient(brandFromDomain || clusterBrand) ||
     email ||
     "(unknown)";
+  const groupDisplayName = !SHARED_MAIL_HOSTS.has(domain)
+    ? preferBrandDisplayNameClient(
+        [displayName, prettyName].filter(Boolean),
+        clusterBrand,
+        domain,
+      )
+    : prettyName;
   return {
-    displayName: prettyName,
+    displayName: groupDisplayName,
     domain,
+    brandToken: clusterBrand,
     key: `${clusterBrand}|${domain}`,
   };
 }
@@ -1019,11 +1100,12 @@ function rollupCardsBySender(cards) {
         subtypes: new Map(),
       };
       map.set(parsed.key, g);
-    } else if (
-      parsed.displayName.length > g.displayName.length &&
-      !parsed.displayName.includes("@")
-    ) {
-      g.displayName = parsed.displayName;
+    } else {
+      g.displayName = preferBrandDisplayNameClient(
+        [g.displayName, parsed.displayName],
+        parsed.brandToken,
+        parsed.domain || g.domain,
+      );
     }
     g.cards.push(card);
     if (card.hasListUnsubscribe) g.hasListUnsubscribe = true;
@@ -1162,6 +1244,100 @@ function syncLoadNextButton() {
   }
 }
 
+function cardWhyLine(card) {
+  if (Array.isArray(card.whySignals) && card.whySignals.length) {
+    return card.whySignals.slice(0, 3).join(", ");
+  }
+  if (card.deleteReason) return card.deleteReason;
+  return "";
+}
+
+function cardPreviewText(card) {
+  return String(card.summary || card.snippet || "").trim();
+}
+
+function syncSenderSelectionBar(tabCards) {
+  const bar = document.getElementById("sender-selection-bar");
+  const countEl = document.getElementById("sender-selection-count");
+  if (!bar || !countEl) return;
+  const tabIds = new Set((tabCards || []).map((c) => c.messageId));
+  for (const id of [...selectedMessageIds]) {
+    if (!tabIds.has(id) && !(allCards || []).some((c) => c.messageId === id)) {
+      selectedMessageIds.delete(id);
+    }
+  }
+  const n = [...selectedMessageIds].filter((id) =>
+    (tabCards || []).some((c) => c.messageId === id),
+  ).length;
+  bar.hidden = boardView !== "sender" || n === 0;
+  countEl.textContent = `${n} selected`;
+  const delBtn = document.getElementById("btn-sender-delete-selected");
+  if (delBtn) {
+    delBtn.disabled = !allowWriteActions || n === 0 || actionInFlight;
+    delBtn.textContent = `Delete selected ${n}`;
+  }
+  const keepBtn = document.getElementById("btn-sender-keep-selected");
+  if (keepBtn) keepBtn.disabled = n === 0 || actionInFlight;
+}
+
+function createSenderMailRow(card, groupKey, subtype) {
+  const id = card.messageId;
+  const checked = selectedMessageIds.has(id);
+  const open = expandedMessageIds.has(id);
+  const suggested = isDeleteCard(card);
+  const why = cardWhyLine(card);
+  const preview = cardPreviewText(card);
+  const conf =
+    typeof card.deleteConfidence === "number"
+      ? ` · ${Math.round(card.deleteConfidence * 100)}%`
+      : "";
+  return `<div class="sender-mail" data-message-id="${escapeHtml(id)}" data-group-key="${escapeHtml(
+    groupKey,
+  )}" data-subtype="${escapeHtml(subtype)}">
+    <div class="sender-mail-row">
+      <label class="sender-check-label" title="Select for delete/keep">
+        <input type="checkbox" class="sender-mail-check" data-mail-check ${
+          checked ? "checked" : ""
+        } />
+      </label>
+      <button type="button" class="sender-mail-toggle" data-mail-expand aria-expanded="${
+        open ? "true" : "false"
+      }">
+        <span class="sender-group-chevron" aria-hidden="true">${
+          open ? "▾" : "▸"
+        }</span>
+        <span class="sender-mail-subject">${escapeHtml(
+          card.subject || "(no subject)",
+        )}</span>
+        ${
+          suggested
+            ? `<span class="badge badge-action-delete">Suggested delete</span>`
+            : `<span class="badge badge-action-keep">Keep</span>`
+        }
+      </button>
+    </div>
+    <div class="sender-mail-preview" ${open ? "" : "hidden"}>
+      <div class="sender-mail-from"><strong>From:</strong> ${escapeHtml(
+        card.from || "",
+      )}</div>
+      ${
+        preview
+          ? `<div class="sender-mail-snippet"><strong>Preview:</strong> ${escapeHtml(
+              preview,
+            )}</div>`
+          : ""
+      }
+      ${
+        why
+          ? `<div class="sender-mail-why"><strong>Why:</strong> ${escapeHtml(
+              why,
+            )}${escapeHtml(conf)}</div>`
+          : `<div class="sender-mail-why muted">No why signals on this header yet.</div>`
+      }
+    </div>
+  </div>`;
+}
+
 function createSenderGroupElement(group) {
   const el = document.createElement("div");
   el.className = group.isLowVolumeBucket
@@ -1173,8 +1349,12 @@ function createSenderGroupElement(group) {
   const writeTip = allowWriteActions
     ? writeDryRun
       ? "Dry-run: simulated only"
-      : "Move group to Gmail Trash (recoverable)"
+      : "Move to Gmail Trash (recoverable)"
     : "Set ALLOW_WRITE_ACTIONS=true in .env and restart";
+  const groupSelected = group.cards.filter((c) =>
+    selectedMessageIds.has(c.messageId),
+  ).length;
+  const groupAllSelected = n > 0 && groupSelected === n;
 
   const unsubHtml =
     !group.isLowVolumeBucket && group.hasListUnsubscribe
@@ -1198,19 +1378,42 @@ function createSenderGroupElement(group) {
 
   const expandBlocks = group.subtypes
     .map((s) => {
-      const showSubtype = !group.isLowVolumeBucket && group.subtypes.length > 1;
-      const subjects = s.subjects
-        .map((subj) => `<li>${escapeHtml(subj)}</li>`)
+      const subSelected = s.cards.filter((c) =>
+        selectedMessageIds.has(c.messageId),
+      ).length;
+      const subAll = s.cards.length > 0 && subSelected === s.cards.length;
+      const subSome = subSelected > 0 && !subAll;
+      const mailRows = s.cards
+        .map((c) => createSenderMailRow(c, group.key, s.subtype))
         .join("");
-      return `<div class="sender-subtype-block">
-        ${
-          showSubtype
-            ? `<div class="sender-subtype-label">${escapeHtml(s.subtype)} · ${
-                s.cards.length
-              }</div>`
-            : ""
-        }
-        <ul class="sender-subject-list">${subjects}</ul>
+      return `<div class="sender-subtype-block" data-subtype="${escapeHtml(
+        s.subtype,
+      )}">
+        <div class="sender-subtype-head">
+          <label class="sender-check-label" title="Select ${escapeHtml(
+            s.subtype,
+          )} only">
+            <input type="checkbox" class="sender-subtype-check" data-subtype-check data-subtype="${escapeHtml(
+              s.subtype,
+            )}" ${subAll ? "checked" : ""} ${
+              subSome ? "data-indeterminate=\"1\"" : ""
+            } />
+          </label>
+          <div class="sender-subtype-label">${escapeHtml(s.subtype)} · ${
+            s.cards.length
+          }</div>
+          <div class="sender-subtype-actions">
+            <button type="button" class="danger" data-subtype-delete data-subtype="${escapeHtml(
+              s.subtype,
+            )}" ${allowWriteActions ? "" : "disabled"} title="${escapeHtml(
+              writeTip,
+            )}">Delete ${s.cards.length}</button>
+            <button type="button" class="secondary" data-subtype-keep data-subtype="${escapeHtml(
+              s.subtype,
+            )}">Keep ${s.cards.length}</button>
+          </div>
+        </div>
+        <div class="sender-mail-list">${mailRows}</div>
       </div>`;
     })
     .join("");
@@ -1220,6 +1423,15 @@ function createSenderGroupElement(group) {
       <div class="sender-group-title-row" data-group-expand role="button" tabindex="0" aria-expanded="${
         expanded ? "true" : "false"
       }">
+        <label class="sender-check-label" data-stop-expand title="Select all in this brand">
+          <input type="checkbox" class="sender-group-check" data-group-check ${
+            groupAllSelected ? "checked" : ""
+          } ${
+            groupSelected > 0 && !groupAllSelected
+              ? "data-indeterminate=\"1\""
+              : ""
+          } />
+        </label>
         <span class="sender-group-chevron" aria-hidden="true">${
           expanded ? "▾" : "▸"
         }</span>
@@ -1254,11 +1466,22 @@ function createSenderGroupElement(group) {
       expanded ? expandBlocks : ""
     }</div>
   `;
+
+  el.querySelectorAll("input[data-indeterminate='1']").forEach((inp) => {
+    inp.indeterminate = true;
+  });
   return el;
 }
 
 function renderSenderBoard(tabCards) {
   if (!senderGroupList) return;
+  const liveIds = new Set(tabCards.map((c) => c.messageId));
+  for (const id of [...selectedMessageIds]) {
+    if (!liveIds.has(id)) selectedMessageIds.delete(id);
+  }
+  for (const id of [...expandedMessageIds]) {
+    if (!liveIds.has(id)) expandedMessageIds.delete(id);
+  }
   const groups = rollupCardsBySender(tabCards);
   senderGroupList.textContent = "";
   const fetchLim = currentFetchLimitLabel();
@@ -1266,12 +1489,13 @@ function renderSenderBoard(tabCards) {
   if (senderGroupSummary) {
     senderGroupSummary.hidden = false;
     senderGroupSummary.textContent = groups.length
-      ? `${featured} cleanup sender${featured === 1 ? "" : "s"} · ${
+      ? `${featured} cleanup brand${featured === 1 ? "" : "s"} · ${
           tabCards.length
         } email${tabCards.length === 1 ? "" : "s"} in ${activeBoardTab} · batch ${fetchLim}`
       : `No emails in ${activeBoardTab} · batch ${fetchLim}`;
   }
   syncLoadNextButton();
+  syncSenderSelectionBar(tabCards);
   if (!groups.length) {
     const empty = document.createElement("div");
     empty.className = "empty-column";
@@ -1413,6 +1637,11 @@ async function runDeletes(items) {
         (result.results || []).filter((r) => r.ok).map((r) => r.messageId)),
     );
     const failed = (result.results || []).filter((r) => !r.ok);
+
+    for (const id of okIds) {
+      selectedMessageIds.delete(id);
+      expandedMessageIds.delete(id);
+    }
 
     if (Array.isArray(result.cards)) {
       applyServerCards(result.cards);
@@ -1709,7 +1938,118 @@ async function recordGroupFeedback(cards, vote, correctedCategory, correctedActi
   }
 }
 
+async function keepSenderCards(cards, toastLabel) {
+  if (!cards.length || actionInFlight) return;
+  actionInFlight = true;
+  try {
+    let lastCards = null;
+    for (const card of cards) {
+      const result = await api("/api/mail/keep", {
+        method: "POST",
+        body: JSON.stringify({
+          messageId: card.messageId,
+          sender: card.from,
+          subject: card.subject,
+          originalCategory: card.category,
+          originalAction: card.action,
+        }),
+      });
+      if (Array.isArray(result.cards)) lastCards = result.cards;
+      selectedMessageIds.delete(card.messageId);
+    }
+    if (lastCards) applyServerCards(lastCards);
+    else
+      await keepCardsLocally(
+        cards.map((c) => c.messageId),
+        "Sender Search keep — trained as not-delete",
+      );
+    showToast(toastLabel, "ok");
+  } catch (err) {
+    showToast(String(err.message || err), "err");
+  } finally {
+    actionInFlight = false;
+  }
+}
+
+function cardsToDeleteItems(cards) {
+  return cards.map((c) => ({
+    messageId: c.messageId,
+    sender: c.from,
+    subject: c.subject,
+  }));
+}
+
+function selectedCardsInTab(tabCards) {
+  return (tabCards || []).filter((c) => selectedMessageIds.has(c.messageId));
+}
+
+boardSender?.addEventListener("change", (e) => {
+  const target = e.target;
+  if (!(target instanceof HTMLInputElement) || target.type !== "checkbox") {
+    return;
+  }
+  const groupEl = target.closest?.(".sender-group");
+  if (!groupEl) return;
+  const groupKey = groupEl.dataset.groupKey;
+  const tabCards = allCards.filter(
+    (c) => (c.gmailTab || "Primary") === activeBoardTab,
+  );
+  const group = rollupCardsBySender(tabCards).find((g) => g.key === groupKey);
+  if (!group) return;
+
+  if (target.matches("[data-group-check]")) {
+    for (const card of group.cards) {
+      if (target.checked) selectedMessageIds.add(card.messageId);
+      else selectedMessageIds.delete(card.messageId);
+    }
+    renderBoard(allCards);
+    return;
+  }
+
+  if (target.matches("[data-subtype-check]")) {
+    const subtype = target.dataset.subtype;
+    const sub = group.subtypes.find((s) => s.subtype === subtype);
+    if (!sub) return;
+    for (const card of sub.cards) {
+      if (target.checked) selectedMessageIds.add(card.messageId);
+      else selectedMessageIds.delete(card.messageId);
+    }
+    renderBoard(allCards);
+    return;
+  }
+
+  if (target.matches("[data-mail-check]")) {
+    const mail = target.closest?.(".sender-mail");
+    const id = mail?.dataset?.messageId;
+    if (!id) return;
+    if (target.checked) selectedMessageIds.add(id);
+    else selectedMessageIds.delete(id);
+    renderBoard(allCards);
+  }
+});
+
 boardSender?.addEventListener("click", async (e) => {
+  // Checkboxes / labels that stop group expand.
+  if (e.target.closest?.("[data-stop-expand], .sender-check-label, input[type='checkbox']")) {
+    e.stopPropagation();
+    // Let the change handler manage selection; don't toggle expand.
+    if (e.target.closest?.("input[type='checkbox'], .sender-check-label")) {
+      return;
+    }
+  }
+
+  const mailExpand = e.target.closest?.("[data-mail-expand]");
+  if (mailExpand) {
+    e.stopPropagation();
+    const mail = mailExpand.closest?.(".sender-mail");
+    const id = mail?.dataset?.messageId;
+    if (!id) return;
+    if (expandedMessageIds.has(id)) expandedMessageIds.delete(id);
+    else expandedMessageIds.add(id);
+    renderBoard(allCards);
+    return;
+  }
+
   const groupEl = e.target.closest?.(".sender-group");
   if (!groupEl) return;
   const groupKey = groupEl.dataset.groupKey;
@@ -1719,6 +2059,35 @@ boardSender?.addEventListener("click", async (e) => {
   const groups = rollupCardsBySender(tabCards);
   const group = groups.find((g) => g.key === groupKey);
   if (!group) return;
+
+  const subtypeDelete = e.target.closest?.("[data-subtype-delete]");
+  if (subtypeDelete) {
+    if (actionInFlight) return;
+    if (!allowWriteActions) {
+      showToast(
+        "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.",
+        "err",
+      );
+      return;
+    }
+    const subtype = subtypeDelete.dataset.subtype;
+    const sub = group.subtypes.find((s) => s.subtype === subtype);
+    if (!sub?.cards?.length) return;
+    openDeleteConfirm(cardsToDeleteItems(sub.cards));
+    return;
+  }
+
+  const subtypeKeep = e.target.closest?.("[data-subtype-keep]");
+  if (subtypeKeep) {
+    const subtype = subtypeKeep.dataset.subtype;
+    const sub = group.subtypes.find((s) => s.subtype === subtype);
+    if (!sub?.cards?.length) return;
+    await keepSenderCards(
+      sub.cards,
+      `Kept ${sub.cards.length} ${subtype} from ${group.displayName}.`,
+    );
+    return;
+  }
 
   if (e.target.closest?.("[data-group-expand]")) {
     if (expandedGroupKeys.has(groupKey)) expandedGroupKeys.delete(groupKey);
@@ -1745,34 +2114,10 @@ boardSender?.addEventListener("click", async (e) => {
   }
 
   if (e.target.closest?.("[data-group-keep]")) {
-    if (actionInFlight) return;
-    actionInFlight = true;
-    try {
-      let lastCards = null;
-      for (const card of group.cards) {
-        const result = await api("/api/mail/keep", {
-          method: "POST",
-          body: JSON.stringify({
-            messageId: card.messageId,
-            sender: card.from,
-            subject: card.subject,
-            originalCategory: card.category,
-            originalAction: card.action,
-          }),
-        });
-        if (Array.isArray(result.cards)) lastCards = result.cards;
-      }
-      if (lastCards) applyServerCards(lastCards);
-      else await keepCardsLocally(
-        group.cards.map((c) => c.messageId),
-        "Group keep-all — trained as not-delete",
-      );
-      showToast(`Kept all ${group.cards.length} from ${group.displayName}.`, "ok");
-    } catch (err) {
-      showToast(String(err.message || err), "err");
-    } finally {
-      actionInFlight = false;
-    }
+    await keepSenderCards(
+      group.cards,
+      `Kept all ${group.cards.length} from ${group.displayName}.`,
+    );
     return;
   }
 
@@ -1785,13 +2130,7 @@ boardSender?.addEventListener("click", async (e) => {
       );
       return;
     }
-    openDeleteConfirm(
-      group.cards.map((c) => ({
-        messageId: c.messageId,
-        sender: c.from,
-        subject: c.subject,
-      })),
-    );
+    openDeleteConfirm(cardsToDeleteItems(group.cards));
     return;
   }
 
@@ -1811,7 +2150,6 @@ boardSender?.addEventListener("click", async (e) => {
           "ok",
         );
       }
-      // Refresh from last feedback response board if available via re-render.
       renderBoard(allCards);
     } catch (err) {
       showToast(String(err.message || err), "err");
@@ -1820,6 +2158,46 @@ boardSender?.addEventListener("click", async (e) => {
     }
   }
 });
+
+document
+  .getElementById("btn-sender-delete-selected")
+  ?.addEventListener("click", () => {
+    if (actionInFlight) return;
+    if (!allowWriteActions) {
+      showToast(
+        "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.",
+        "err",
+      );
+      return;
+    }
+    const tabCards = allCards.filter(
+      (c) => (c.gmailTab || "Primary") === activeBoardTab,
+    );
+    const cards = selectedCardsInTab(tabCards);
+    if (!cards.length) return;
+    openDeleteConfirm(cardsToDeleteItems(cards));
+  });
+
+document
+  .getElementById("btn-sender-keep-selected")
+  ?.addEventListener("click", async () => {
+    const tabCards = allCards.filter(
+      (c) => (c.gmailTab || "Primary") === activeBoardTab,
+    );
+    const cards = selectedCardsInTab(tabCards);
+    if (!cards.length) return;
+    await keepSenderCards(
+      cards,
+      `Kept ${cards.length} selected email${cards.length === 1 ? "" : "s"}.`,
+    );
+  });
+
+document
+  .getElementById("btn-sender-clear-selected")
+  ?.addEventListener("click", () => {
+    selectedMessageIds.clear();
+    renderBoard(allCards);
+  });
 
 testGmailBtn.addEventListener("click", async () => {
   testGmailBtn.disabled = true;

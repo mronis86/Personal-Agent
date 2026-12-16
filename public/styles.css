@@ -734,6 +734,104 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
   color: var(--muted);
   font-size: 0.8rem;
 }
+.sender-selection-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.65rem;
+  padding: 0.45rem 0.65rem;
+  background: #f0fdfa;
+  border: 1px solid #99f6e4;
+  border-radius: 10px;
+  font-size: 0.86rem;
+}
+.sender-selection-bar[hidden] {
+  display: none !important;
+}
+.sender-check-label {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.sender-check-label input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: #0f766e;
+  cursor: pointer;
+}
+.sender-subtype-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.65rem;
+}
+.sender-subtype-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-left: auto;
+}
+.sender-mail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin-top: 0.35rem;
+  padding-left: 0.15rem;
+}
+.sender-mail {
+  border-radius: 8px;
+  padding: 0.2rem 0.35rem;
+}
+.sender-mail:hover {
+  background: rgba(15, 118, 110, 0.05);
+}
+.sender-mail-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+}
+.sender-mail-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  padding: 0.15rem 0;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+.sender-mail-subject {
+  font-size: 0.88rem;
+  line-height: 1.35;
+  word-break: break-word;
+  flex: 1 1 10rem;
+}
+.sender-mail-preview {
+  margin: 0.25rem 0 0.35rem 1.55rem;
+  padding: 0.45rem 0.55rem;
+  border-left: 2px solid #99f6e4;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.82rem;
+  color: var(--ink);
+  line-height: 1.4;
+}
+.sender-mail-preview[hidden] {
+  display: none !important;
+}
+.sender-mail-preview .muted,
+.sender-mail-why.muted {
+  color: var(--muted);
+}
 .sender-group-list {
   flex: 1;
   min-height: 0;
@@ -826,6 +924,9 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
 .sender-subject-list li {
   margin: 0.15rem 0;
   word-break: break-word;
+}
+.sender-group-title-row .sender-check-label {
+  margin-right: 0.05rem;
 }
 .actions-primary #btn-test-gmail.is-redundant {
   display: none;

@@ -16,6 +16,7 @@ import {
   clusterBySender,
   extractListUnsubscribeUrl,
   parseSender,
+  preferBrandDisplayName,
   registrableDomain,
   rollupBySender,
   scoreCleanupCandidate,
@@ -38,7 +39,7 @@ describe("sender clustering + subtype heuristics", () => {
   it("parses display name + domain into a stable key", () => {
     const a = parseSender("Amazon.com <auto-confirm@amazon.example.com>");
     const b = parseSender("Amazon.com <shipment-tracking@amazon.example.com>");
-    expect(a.displayName).toBe("Amazon.com");
+    expect(a.displayName).toBe("Amazon");
     expect(a.domain).toBe("amazon.example.com");
     expect(a.key).toBe(b.key);
   });
@@ -213,11 +214,69 @@ describe("sender rollup for collapsed Sender Search list", () => {
     ).map(({ bodyText: _b, to: _t, ...summary }) => summary as MessageSummary);
     const rollups = rollupBySender(amazon);
     expect(rollups.length).toBe(1);
-    expect(rollups[0]!.displayName).toBe("Amazon.com");
+    expect(rollups[0]!.displayName).toBe("Amazon");
     expect(rollups[0]!.count).toBe(amazon.length);
     expect(rollups[0]!.subtypes.length).toBeGreaterThanOrEqual(3);
     const subjects = rollups[0]!.subtypes.flatMap((s) => s.subjects);
     expect(subjects.length).toBe(amazon.length);
+  });
+
+  it("labels Google family as brand-level Google (not product lines)", () => {
+    expect(
+      preferBrandDisplayName(
+        ["Google Business Profile", "Google Photos", "Google"],
+        "google",
+        "google.com",
+      ),
+    ).toBe("Google");
+
+    const msgs = [
+      {
+        id: "g1",
+        from: "Google Business Profile <noreply-gbp@google.com>",
+        subject: "Your receipt for order #9",
+        snippet: "payment received",
+        labels: ["INBOX", "CATEGORY_PURCHASES"],
+        gmailTab: "Updates" as const,
+      },
+      {
+        id: "g2",
+        from: "Google Photos <noreply-photos@google.com>",
+        subject: "New memories waiting",
+        snippet: "See what's new",
+        labels: ["INBOX", "CATEGORY_UPDATES"],
+        gmailTab: "Updates" as const,
+      },
+      {
+        id: "g3",
+        from: "Google Pay <googlepay-noreply@google.com>",
+        subject: "Flash sale ends tonight — shop now",
+        snippet: "Deal inside",
+        labels: ["INBOX", "CATEGORY_PROMOTIONS"],
+        hasListUnsubscribe: true,
+        gmailTab: "Promotions" as const,
+      },
+      {
+        id: "g4",
+        from: "Google <no-reply@accounts.google.com>",
+        subject: "Security alert",
+        snippet: "New sign-in",
+        labels: ["INBOX"],
+        gmailTab: "Updates" as const,
+      },
+    ];
+    for (const m of msgs) {
+      expect(parseSender(m.from).key).toBe("google|google.com");
+      expect(parseSender(m.from).displayName).toBe("Google");
+    }
+    const rollups = rollupBySender(msgs, { bucketLowVolume: false });
+    expect(rollups.length).toBe(1);
+    expect(rollups[0]!.displayName).toBe("Google");
+    expect(rollups[0]!.count).toBe(4);
+    const subtypes = rollups[0]!.subtypes.map((s) => s.subtype);
+    expect(subtypes).toContain("Receipts");
+    expect(subtypes).toContain("Promo/Marketing");
+    expect(subtypes).toContain("Other");
   });
 
   it("merges Credit Karma display-name + domain/subdomain variants into one group", () => {
@@ -350,6 +409,11 @@ describe("frontend by-sender helpers", () => {
     expect(src).toMatch(/runTriageBatch/);
     expect(src).toMatch(/Load next/);
     expect(src).toMatch(/data-group-delete/);
+    expect(src).toMatch(/data-subtype-delete/);
+    expect(src).toMatch(/data-mail-check/);
+    expect(src).toMatch(/data-mail-expand/);
+    expect(src).toMatch(/preferBrandDisplayNameClient/);
+    expect(src).toMatch(/selectedMessageIds/);
     expect(src).toMatch(/boardView/);
     expect(src).toMatch(/boardTwo\.hidden/);
     expect(src).toMatch(/boardSender\.hidden/);
@@ -361,6 +425,8 @@ describe("frontend by-sender helpers", () => {
     expect(html).toMatch(/>Keep \/ Delete</);
     expect(html).toMatch(/id="board-sender"/);
     expect(html).toMatch(/id="btn-load-next-batch"/);
+    expect(html).toMatch(/id="sender-selection-bar"/);
+    expect(html).toMatch(/id="btn-sender-delete-selected"/);
     expect(html).toMatch(/id="board-two"/);
     expect(html).not.toMatch(/>By sender</);
     const css = readFileSync(join(process.cwd(), "public/styles.css"), "utf8");
@@ -368,6 +434,8 @@ describe("frontend by-sender helpers", () => {
     expect(css).toMatch(/\.sender-board\[hidden\]/);
     expect(css).toMatch(/display:\s*none\s*!important/);
     expect(css).toMatch(/\.sender-group-low/);
+    expect(css).toMatch(/\.sender-mail-preview/);
+    expect(css).toMatch(/\.sender-selection-bar/);
   });
 
   it("fixture provider exposes Amazon listUnsubscribeUrl on promo", async () => {

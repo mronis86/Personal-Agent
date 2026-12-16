@@ -128,15 +128,21 @@
           </div>
           <div id="board-sender" class="sender-board" aria-label="Sender Search groups" hidden>
             <p class="column-hint">
-              Cleanup mode: one collapsed row per sender (name + domain variants merged) with total counts.
-              Bulk/promo groups rank first; low-volume singletons sit under Other / low volume.
-              Expand for subjects and subtypes. Delete all is Trash-only with confirm; Unsubscribe opens List-Unsubscribe.
+              Cleanup mode: brand-level masters (e.g. Google) with nested subtypes.
+              Select a subtype or individual emails, expand a row to confirm (from + preview + why), then delete (Trash-only, confirm) or keep.
+              Unsubscribe is link-first; use Load next N for more batches.
             </p>
             <div class="sender-batch-bar">
               <button type="button" id="btn-load-next-batch" class="secondary" hidden disabled>
                 Load next 200
               </button>
               <span id="sender-batch-status" class="sender-batch-status" hidden></span>
+            </div>
+            <div id="sender-selection-bar" class="sender-selection-bar" hidden>
+              <span id="sender-selection-count">0 selected</span>
+              <button type="button" id="btn-sender-delete-selected" class="danger" disabled>Delete selected 0</button>
+              <button type="button" id="btn-sender-keep-selected" class="secondary">Keep selected</button>
+              <button type="button" id="btn-sender-clear-selected" class="secondary">Clear</button>
             </div>
             <div id="sender-group-list" class="sender-group-list"></div>
           </div>
