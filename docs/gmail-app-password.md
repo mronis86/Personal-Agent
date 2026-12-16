@@ -47,7 +47,7 @@ sudo docker compose up -d --build
 
 2. Keep `ALLOW_WRITE_ACTIONS=false` and triage **Primary** (default), last **14** days.  
    Each Gmail tab board has two columns: **Keep / Review** and **Suggested delete**.
-   Toggle **Sender Search** (per Gmail tab) for cleanup: one collapsed row per sender (Credit Karma / creditkarma.com variants merge), ranked bulk/promo groups first, Expand for subjects/subtypes, Unsubscribe + Delete all (Trash-only, confirm). Default batch Limit is 200 (raise to 500); use **Load next 200** to accumulate more into the same sender groups.
+   Toggle **Sender Search** (per Gmail tab) for cleanup: brand-level masters (e.g. Google, not Google Business Profile) with nested subtypes, per-email checkboxes, expand/preview (from + snippet + why), subtype or selected delete/keep. Unsubscribe is link-first; Delete is Trash-only with confirm. Default batch Limit is 200 (raise to 500); use **Load next 200** to accumulate more into the same groups.
 
 3. Bonus cleanup: switch scope to **Promotions**, **Social**, or **Updates**, or use **All tabs**  
    (limited per tab). Use the Gmail tab bar to review each bucket.

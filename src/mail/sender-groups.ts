@@ -142,14 +142,100 @@ const PROMO_RE =
 const BULK_SENDER_RE =
   /(noreply|no-reply|no_reply|donotreply|do-not-reply|newsletter|digest|notify|notifications?|marketing|promo|offers?|info@|information@|hello@|hi@|team@|news@|mailer|updates@|sales@)/i;
 
+/** Well-known brand tokens → human header labels (Google, not Google Business Profile). */
+const BRAND_LABELS: Record<string, string> = {
+  google: "Google",
+  amazon: "Amazon",
+  creditkarma: "Credit Karma",
+  youtube: "YouTube",
+  microsoft: "Microsoft",
+  apple: "Apple",
+  facebook: "Facebook",
+  meta: "Meta",
+  linkedin: "LinkedIn",
+  netflix: "Netflix",
+  paypal: "PayPal",
+  ebay: "eBay",
+  walmart: "Walmart",
+  target: "Target",
+};
+
 export type ParsedSender = {
   displayName: string;
   email: string;
   /** Registrable / brand domain (email.creditkarma.com → creditkarma.com) */
   domain: string;
+  /** Alphanumeric brand token used in the cluster key */
+  brandToken: string;
   /** Stable cluster key: `brand|registrableDomain` */
   key: string;
 };
+
+/** Title-case or mapped label for a brand token (google → Google). */
+export function brandLabelFromToken(token: string): string {
+  const t = normalizeBrandToken(token);
+  if (!t) return "(unknown)";
+  if (BRAND_LABELS[t]) return BRAND_LABELS[t]!;
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+function isExactOrDomainStyleBrand(name: string, brandToken: string): boolean {
+  const tok = normalizeBrandToken(name);
+  const token = normalizeBrandToken(brandToken);
+  if (!tok || !token) return false;
+  if (tok === token) return true;
+  // "Amazon.com" → amazoncom
+  return tok === `${token}com` || tok === `${token}net` || tok === `${token}org`;
+}
+
+function isProductLineName(name: string, brandToken: string): boolean {
+  const tok = normalizeBrandToken(name);
+  const token = normalizeBrandToken(brandToken);
+  if (!tok || !token || token.length < 4) return false;
+  if (tok === token) return false;
+  // "Google Business Profile" / "Google Photos" contain brand token.
+  return tok.includes(token);
+}
+
+/**
+ * Pick a master-row label: exact brand matches (e.g. "Google", "Credit Karma")
+ * beat product lines ("Google Business Profile"). Unrelated display names
+ * (e.g. "Deal Bot" on deals.example.com) stay as-is.
+ */
+export function preferBrandDisplayName(
+  names: string[],
+  brandToken: string,
+  domain: string,
+): string {
+  const token = normalizeBrandToken(brandToken);
+  const cleaned = names
+    .map((n) => String(n || "").trim())
+    .filter((n) => n && !n.includes("@"));
+  if (!cleaned.length) return brandLabelFromToken(token);
+
+  const exact = cleaned.filter((n) => isExactOrDomainStyleBrand(n, token));
+  if (exact.length) {
+    if (BRAND_LABELS[token]) return BRAND_LABELS[token]!;
+    exact.sort((a, b) => {
+      const space = (b.includes(" ") ? 1 : 0) - (a.includes(" ") ? 1 : 0);
+      if (space !== 0) return space;
+      return a.length - b.length;
+    });
+    return exact[0]!;
+  }
+
+  const productLines = cleaned.filter((n) => isProductLineName(n, token));
+  if (productLines.length && !SHARED_MAIL_HOSTS.has(domain) && token) {
+    return brandLabelFromToken(token);
+  }
+
+  cleaned.sort((a, b) => {
+    const space = (b.includes(" ") ? 1 : 0) - (a.includes(" ") ? 1 : 0);
+    if (space !== 0) return space;
+    return b.length - a.length;
+  });
+  return cleaned[0]!;
+}
 
 export type GroupableMessage = Pick<
   MessageSummary,
@@ -267,16 +353,24 @@ export function parseSender(from: string): ParsedSender {
 
   const prettyName =
     displayName ||
-    (brandFromDomain
-      ? brandFromDomain.charAt(0).toUpperCase() + brandFromDomain.slice(1)
-      : "") ||
+    brandLabelFromToken(brandFromDomain || clusterBrand) ||
     email ||
     "(unknown)";
 
+  // Master-row label: company domains use the brand (Google), not product lines.
+  const groupDisplayName = !SHARED_MAIL_HOSTS.has(domain)
+    ? preferBrandDisplayName(
+        [displayName, prettyName].filter(Boolean),
+        clusterBrand,
+        domain,
+      )
+    : prettyName;
+
   return {
-    displayName: prettyName,
+    displayName: groupDisplayName,
     email,
     domain,
+    brandToken: clusterBrand,
     key: `${clusterBrand}|${domain}`,
   };
 }
@@ -355,12 +449,12 @@ export function clusterBySender(
         deleteCount: 0,
       };
       map.set(groupKey, acc);
-    } else if (
-      parsed.displayName.length > acc.displayName.length &&
-      !parsed.displayName.includes("@")
-    ) {
-      // Prefer the nicer brand display name when variants merge.
-      acc.displayName = parsed.displayName;
+    } else {
+      acc.displayName = preferBrandDisplayName(
+        [acc.displayName, parsed.displayName],
+        parsed.brandToken,
+        parsed.domain || acc.domain,
+      );
     }
     acc.messageIds.push(m.id);
     const subj = (m.subject || "(no subject)").trim();
@@ -525,11 +619,12 @@ export function rollupBySender(
         subtypes: new Map(),
       };
       map.set(senderKey, acc);
-    } else if (
-      parsed.displayName.length > acc.displayName.length &&
-      !parsed.displayName.includes("@")
-    ) {
-      acc.displayName = parsed.displayName;
+    } else {
+      acc.displayName = preferBrandDisplayName(
+        [acc.displayName, parsed.displayName],
+        parsed.brandToken,
+        parsed.domain || acc.domain,
+      );
     }
     acc.messageIds.push(m.id);
     if (m.hasListUnsubscribe) acc.hasListUnsubscribe = true;
