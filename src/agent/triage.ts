@@ -100,8 +100,14 @@ export type TriageResult = {
   messages: MessageSummary[];
   source: string;
   cards: TriageCard[];
-  /** Messages fetched this run (may exceed board card count after filters). */
+  /** Messages on the board after this run (accumulated when continue-loading). */
   fetchedCount: number;
+  /** Messages pulled in this batch only (before accumulate merge). */
+  batchFetched?: number;
+  /** Next offset for "Load next N" (newest-first paging). */
+  nextOffset?: number;
+  /** True when this batch filled the requested limit (more may remain). */
+  hasMore?: boolean;
   groups?: SenderGroup[];
   usedFallback?: boolean;
   scope?: MailScope;
@@ -429,6 +435,7 @@ export function createTriageTools(
   const listInbox: ToolDefinition<{
     mailbox?: MailboxId;
     limit?: number;
+    offset?: number;
     query?: string;
     lookbackDays?: number;
     scope?: MailScope;
@@ -444,6 +451,7 @@ export function createTriageTools(
       const messages = await provider.listMessages({
         mailbox,
         limit: input.limit ?? resolveMailFetchLimit(config),
+        offset: input.offset ?? 0,
         query: input.query,
         lookbackDays: input.lookbackDays ?? config.MAIL_LOOKBACK_DAYS,
         scope: input.scope ?? config.MAIL_SCOPE,
@@ -493,16 +501,28 @@ export function createTriageTools(
   async function triageMailbox(
     mailbox: MailboxId = "gmail",
     onStage?: ProgressFn,
-    opts?: { lookbackDays?: number; scope?: MailScope; limit?: number },
+    opts?: {
+      lookbackDays?: number;
+      scope?: MailScope;
+      limit?: number;
+      /** Newest-first skip for multi-batch "Load next N". */
+      offset?: number;
+      /** Merge this batch into the existing saved board (same sender groups). */
+      accumulate?: boolean;
+    },
   ): Promise<TriageResult> {
     // Fetch limit ≠ LLM batch size. Fixture mode always loads the full sample set.
     const fetchLimit = opts?.limit ?? resolveMailFetchLimit(config);
+    const fetchOffset = Math.max(0, Number(opts?.offset) || 0);
+    const accumulate = Boolean(opts?.accumulate) && fetchOffset > 0;
     const lookbackDays = opts?.lookbackDays ?? config.MAIL_LOOKBACK_DAYS;
     const scope = opts?.scope ?? config.MAIL_SCOPE;
     const llmBatchSize = Math.max(1, config.MAIL_BATCH_SIZE);
     log.info("triage start", {
       mailbox,
       fetchLimit,
+      fetchOffset,
+      accumulate,
       lookbackDays,
       scope,
       llmBatchSize,
@@ -515,7 +535,9 @@ export function createTriageTools(
       label:
         scope === "all"
           ? `Scanning Gmail tabs (${lookbackDays}d, ≤${config.MAIL_PER_TAB_LIMIT}/tab)…`
-          : `Fetching Gmail ${scope} (${lookbackDays}d)…`,
+          : fetchOffset > 0
+            ? `Fetching next ${fetchLimit} (offset ${fetchOffset}, ${lookbackDays}d)…`
+            : `Fetching Gmail ${scope} (${lookbackDays}d, batch ${fetchLimit})…`,
       phase: "fetch",
       current: 0,
       total: 0,
@@ -526,6 +548,7 @@ export function createTriageTools(
     const listed = await runTool(listInbox, {
       mailbox,
       limit: fetchLimit,
+      offset: fetchOffset,
       lookbackDays,
       scope,
       perTabLimit:
@@ -954,7 +977,7 @@ export function createTriageTools(
       narrative = fallbackNarrative(headline, categories, suggestions);
     }
 
-    const cards: TriageCard[] = messages.map((m) => {
+    let cards: TriageCard[] = messages.map((m) => {
       const summary = cardSummaries.get(m.id) ?? `${m.snippet}`.slice(0, 120);
       const meta = deleteMetaById[m.id];
       const base = baseSuggestionsById.get(m.id);
@@ -988,6 +1011,19 @@ export function createTriageTools(
       };
     });
 
+    const batchFetched = cards.length;
+    const hasMore = batchFetched >= fetchLimit;
+
+    // Multi-batch: fold this page into the prior board so sender groups accumulate.
+    if (accumulate) {
+      const prior = getLatestBoard()?.cards ?? [];
+      const byId = new Map(prior.map((c) => [c.messageId, c] as const));
+      for (const c of cards) byId.set(c.messageId, c);
+      cards = [...byId.values()].sort((a, b) =>
+        String(b.receivedAt || "").localeCompare(String(a.receivedAt || "")),
+      );
+    }
+
     const groups = clusterBySender(
       cards.map((c) => ({
         id: c.messageId,
@@ -1003,9 +1039,12 @@ export function createTriageTools(
       })),
     );
     const doneStats = summarizeGroupCounts(groups);
+    const nextOffset = fetchOffset + batchFetched;
 
     emit(onStage, {
-      label: `Done · ${doneStats.groupCount} sender groups.`,
+      label: `Done · fetched ${batchFetched} of batch ${fetchLimit} · ${doneStats.senderCount} senders / ${doneStats.groupCount} subtype groups${
+        accumulate ? ` · ${cards.length} total on board` : ""
+      }.`,
       phase: "done",
       current: total,
       total,
@@ -1027,7 +1066,10 @@ export function createTriageTools(
       source: mail.get(mailbox).label,
       usedFallback,
       cards,
-      fetchedCount: messages.length,
+      fetchedCount: cards.length,
+      batchFetched,
+      nextOffset,
+      hasMore,
       groups,
       scope,
       tabCounts: tabCountsFromCards(cards),
@@ -1178,7 +1220,13 @@ export function createTriageTools(
   const triageMailboxAndSave = async (
     mailbox: MailboxId = "gmail",
     onStage?: ProgressFn,
-    opts?: { lookbackDays?: number; scope?: MailScope; limit?: number },
+    opts?: {
+      lookbackDays?: number;
+      scope?: MailScope;
+      limit?: number;
+      offset?: number;
+      accumulate?: boolean;
+    },
   ): Promise<TriageResult> => {
     const result = await triageMailbox(mailbox, onStage, opts);
     saveLatestBoard(result);

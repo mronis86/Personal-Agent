@@ -16,7 +16,10 @@ import {
   clusterBySender,
   extractListUnsubscribeUrl,
   parseSender,
+  registrableDomain,
   rollupBySender,
+  scoreCleanupCandidate,
+  LOW_VOLUME_BUCKET_KEY,
 } from "../src/mail/sender-groups.js";
 import type { MessageSummary } from "../src/mail/types.js";
 
@@ -216,30 +219,155 @@ describe("sender rollup for collapsed Sender Search list", () => {
     const subjects = rollups[0]!.subtypes.flatMap((s) => s.subjects);
     expect(subjects.length).toBe(amazon.length);
   });
+
+  it("merges Credit Karma display-name + domain/subdomain variants into one group", () => {
+    expect(registrableDomain("email.creditkarma.com")).toBe("creditkarma.com");
+    expect(registrableDomain("creditkarma.com")).toBe("creditkarma.com");
+
+    const a = parseSender("Credit Karma <noreply@creditkarma.com>");
+    const b = parseSender("Credit Karma <hello@email.creditkarma.com>");
+    const c = parseSender("creditkarma.com <updates@mail.creditkarma.com>");
+    expect(a.key).toBe(b.key);
+    expect(a.key).toBe(c.key);
+    expect(a.domain).toBe("creditkarma.com");
+
+    const msgs = [
+      {
+        id: "ck1",
+        from: "Credit Karma <noreply@creditkarma.com>",
+        subject: "Your credit score update",
+        snippet: "See what's new",
+        labels: ["INBOX", "CATEGORY_UPDATES"],
+        hasListUnsubscribe: true,
+        gmailTab: "Updates" as const,
+      },
+      {
+        id: "ck2",
+        from: "Credit Karma <hello@email.creditkarma.com>",
+        subject: "New card offers — shop now",
+        snippet: "Limited deal",
+        labels: ["INBOX", "CATEGORY_PROMOTIONS"],
+        hasListUnsubscribe: true,
+        gmailTab: "Promotions" as const,
+      },
+      {
+        id: "ck3",
+        from: "Credit Karma <news@mail.creditkarma.com>",
+        subject: "Weekly money tips",
+        snippet: "Newsletter digest",
+        labels: ["INBOX", "CATEGORY_PROMOTIONS"],
+        hasListUnsubscribe: true,
+        listUnsubscribeUrl: "https://creditkarma.example/unsub",
+        gmailTab: "Promotions" as const,
+      },
+    ];
+
+    const rollups = rollupBySender(msgs, { bucketLowVolume: false });
+    expect(rollups.length).toBe(1);
+    expect(rollups[0]!.count).toBe(3);
+    expect(rollups[0]!.displayName).toMatch(/credit karma/i);
+    expect(rollups[0]!.domain).toBe("creditkarma.com");
+    expect(rollups[0]!.subtypes.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("ranks cleanup candidates above low-volume singletons", () => {
+    const msgs = [
+      {
+        id: "p1",
+        from: "Deal Bot <noreply@deals.example.com>",
+        subject: "Flash sale ends tonight",
+        snippet: "Shop now 50% off",
+        labels: ["INBOX", "CATEGORY_PROMOTIONS"],
+        hasListUnsubscribe: true,
+        gmailTab: "Promotions" as const,
+        category: "Delete",
+        action: "delete",
+      },
+      {
+        id: "p2",
+        from: "Deal Bot <noreply@deals.example.com>",
+        subject: "More deals for you",
+        snippet: "Coupon inside",
+        labels: ["INBOX", "CATEGORY_PROMOTIONS"],
+        hasListUnsubscribe: true,
+        gmailTab: "Promotions" as const,
+        category: "Delete",
+        action: "delete",
+      },
+      {
+        id: "p3",
+        from: "Deal Bot <noreply@deals.example.com>",
+        subject: "Last chance sale",
+        snippet: "Shop now",
+        labels: ["INBOX", "CATEGORY_PROMOTIONS"],
+        hasListUnsubscribe: true,
+        gmailTab: "Promotions" as const,
+        category: "Delete",
+        action: "delete",
+      },
+      {
+        id: "s1",
+        from: "Sam Friend <sam@gmail.com>",
+        subject: "Dinner Friday?",
+        snippet: "Let me know",
+        labels: ["INBOX"],
+        gmailTab: "Primary" as const,
+      },
+    ];
+
+    const promoScore = scoreCleanupCandidate({
+      count: 3,
+      hasListUnsubscribe: true,
+      deleteCount: 3,
+      promoCount: 3,
+      bulkFrom: true,
+    });
+    const soloScore = scoreCleanupCandidate({
+      count: 1,
+      hasListUnsubscribe: false,
+      deleteCount: 0,
+      promoCount: 0,
+    });
+    expect(promoScore).toBeGreaterThan(soloScore);
+
+    const rollups = rollupBySender(msgs);
+    expect(rollups[0]!.displayName).toMatch(/deal bot/i);
+    expect(rollups[0]!.count).toBe(3);
+    const bucket = rollups.find((r) => r.key === LOW_VOLUME_BUCKET_KEY);
+    expect(bucket).toBeTruthy();
+    expect(bucket!.count).toBe(1);
+    expect(bucket!.isLowVolumeBucket).toBe(true);
+  });
 });
 
 describe("frontend by-sender helpers", () => {
   it("app.js includes Sender Search rollup view and mode switch", () => {
     const src = readFileSync(join(process.cwd(), "public/app.js"), "utf8");
     expect(src).toMatch(/rollupCardsBySender/);
+    expect(src).toMatch(/registrableDomainClient/);
+    expect(src).toMatch(/scoreCleanupClient/);
+    expect(src).toMatch(/Other \/ low volume/);
+    expect(src).toMatch(/runTriageBatch/);
+    expect(src).toMatch(/Load next/);
     expect(src).toMatch(/data-group-delete/);
     expect(src).toMatch(/boardView/);
     expect(src).toMatch(/boardTwo\.hidden/);
     expect(src).toMatch(/boardSender\.hidden/);
     expect(src).toMatch(/ensureSenderSearchFetchLimit/);
-    expect(src).toMatch(/fetch limit/);
     expect(src).toMatch(/setConnStatus/);
     expect(src).toMatch(/source:\s*"fetch"/);
     const html = readFileSync(join(process.cwd(), "public/index.html"), "utf8");
     expect(html).toMatch(/>Sender Search</);
     expect(html).toMatch(/>Keep \/ Delete</);
     expect(html).toMatch(/id="board-sender"/);
+    expect(html).toMatch(/id="btn-load-next-batch"/);
     expect(html).toMatch(/id="board-two"/);
     expect(html).not.toMatch(/>By sender</);
     const css = readFileSync(join(process.cwd(), "public/styles.css"), "utf8");
     expect(css).toMatch(/\.kanban(?:-two)?\[hidden\]/);
     expect(css).toMatch(/\.sender-board\[hidden\]/);
     expect(css).toMatch(/display:\s*none\s*!important/);
+    expect(css).toMatch(/\.sender-group-low/);
   });
 
   it("fixture provider exposes Amazon listUnsubscribeUrl on promo", async () => {

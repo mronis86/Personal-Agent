@@ -44,6 +44,9 @@ let activeBoardTab = localStorage.getItem("boardTab") || "Primary";
 let selectedScope = localStorage.getItem("mailScope") || "primary";
 let boardView = localStorage.getItem("boardView") || "columns";
 let expandedGroupKeys = new Set();
+/** Newest-first offset for multi-batch Sender Search / triage. */
+let fetchOffset = 0;
+let triageHasMore = false;
 let lastConn = null;
 let actionInFlight = false;
 const toastHost = document.getElementById("toast-host");
@@ -54,6 +57,8 @@ const senderGroupSummary = document.getElementById("sender-group-summary");
 const viewColumnsBtn = document.getElementById("view-columns");
 const viewSenderBtn = document.getElementById("view-sender");
 const boardViewTabHint = document.getElementById("board-view-tab-hint");
+const btnLoadNextBatch = document.getElementById("btn-load-next-batch");
+const senderBatchStatus = document.getElementById("sender-batch-status");
 
 // Idle: never show the working indicator.
 workIndicator.hidden = true;
@@ -238,10 +243,17 @@ async function waitForTask(taskId, controller, onDone) {
 function applyBoardFromResult(result) {
   if (!result) return;
   if (Array.isArray(result.cards)) {
+    if (typeof result.nextOffset === "number") {
+      fetchOffset = result.nextOffset;
+    } else {
+      fetchOffset = result.cards.length;
+    }
+    triageHasMore = Boolean(result.hasMore);
     renderBoard(result.cards);
+    syncLoadNextButton();
     const fetched =
-      result.messages?.length ??
       result.fetchedCount ??
+      result.messages?.length ??
       result.summary?.fetchedCount ??
       result.cards.length;
     if (lastStatus) {
@@ -771,6 +783,116 @@ const PROMO_RE =
   /(sale|% off|\$\d+|last hours?|last chance|shop now|free shipping|deal|flash|coupon|promo|ends tonight|from \$\d+)/i;
 const BULK_SENDER_RE =
   /(noreply|no-reply|no_reply|donotreply|do-not-reply|newsletter|digest|notify|notifications?|marketing|promo|offers?|info@|information@|hello@|hi@|team@|news@|mailer|updates@|sales@)/i;
+const SHARED_MAIL_HOSTS = new Set([
+  "gmail.com",
+  "googlemail.com",
+  "yahoo.com",
+  "ymail.com",
+  "outlook.com",
+  "hotmail.com",
+  "live.com",
+  "msn.com",
+  "icloud.com",
+  "me.com",
+  "mac.com",
+  "aol.com",
+  "proton.me",
+  "protonmail.com",
+  "pm.me",
+  "hey.com",
+  "fastmail.com",
+]);
+const MULTI_PART_TLDS = new Set([
+  "co.uk",
+  "org.uk",
+  "ac.uk",
+  "gov.uk",
+  "com.au",
+  "net.au",
+  "co.nz",
+  "co.jp",
+  "com.br",
+  "co.in",
+]);
+const MARKETING_LABELS = new Set([
+  "email",
+  "mail",
+  "e",
+  "m",
+  "go",
+  "click",
+  "news",
+  "newsletter",
+  "updates",
+  "info",
+  "notify",
+  "notification",
+  "notifications",
+  "marketing",
+  "promo",
+  "offers",
+  "hello",
+  "team",
+  "noreply",
+  "no-reply",
+  "support",
+  "help",
+  "billing",
+  "account",
+  "store",
+  "shop",
+  "md",
+  "em",
+  "nl",
+  "list",
+  "lists",
+  "send",
+  "sender",
+  "smtp",
+  "bounce",
+]);
+const EXAMPLE_ROOTS = new Set(["example.com", "example.org", "example.net"]);
+const LOW_VOLUME_BUCKET_KEY = "__other_low_volume__";
+
+function registrableDomainClient(domain) {
+  const d = String(domain || "")
+    .toLowerCase()
+    .replace(/^\.+|\.+$/g, "")
+    .trim();
+  if (!d || d === "unknown") return "unknown";
+  let parts = d.split(".").filter(Boolean);
+  while (parts.length > 2 && MARKETING_LABELS.has(parts[0])) {
+    parts = parts.slice(1);
+  }
+  if (parts.length <= 2) return parts.join(".");
+  const last2 = parts.slice(-2).join(".");
+  if (MULTI_PART_TLDS.has(last2) || EXAMPLE_ROOTS.has(last2)) {
+    return parts.slice(-3).join(".");
+  }
+  return last2;
+}
+
+function normalizeBrandTokenClient(name) {
+  return String(name || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+function domainBrandTokenClient(domain) {
+  const root = registrableDomainClient(domain);
+  if (root === "unknown") return "";
+  const labels = root.split(".").filter(Boolean);
+  return normalizeBrandTokenClient(labels[0] || root);
+}
+
+function brandsAlignClient(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.length >= 4 && b.length >= 4 && (a.includes(b) || b.includes(a))) {
+    return true;
+  }
+  return false;
+}
 
 function parseSenderClient(from) {
   const raw = String(from || "").trim();
@@ -786,18 +908,63 @@ function parseSenderClient(from) {
   } else {
     displayName = raw;
   }
-  const domain = email.includes("@")
+  const rawDomain = email.includes("@")
     ? email.split("@").pop().toLowerCase()
     : "unknown";
-  const nameKey = (displayName || email.split("@")[0] || "unknown")
-    .toLowerCase()
-    .replace(/\s+/g, " ")
-    .trim();
+  const domain = registrableDomainClient(rawDomain);
+  const local = email.includes("@") ? email.split("@")[0] : "";
+  const brandFromDomain = domainBrandTokenClient(domain);
+  const brandFromName = normalizeBrandTokenClient(
+    displayName || local || "unknown",
+  );
+  let clusterBrand = brandFromName || brandFromDomain || "unknown";
+  if (!SHARED_MAIL_HOSTS.has(domain)) {
+    if (
+      brandsAlignClient(brandFromName, brandFromDomain) ||
+      !displayName ||
+      BULK_SENDER_RE.test(from || "") ||
+      BULK_SENDER_RE.test(local)
+    ) {
+      clusterBrand = brandFromDomain || brandFromName || clusterBrand;
+    }
+  }
+  const prettyName =
+    displayName ||
+    (brandFromDomain
+      ? brandFromDomain.charAt(0).toUpperCase() + brandFromDomain.slice(1)
+      : "") ||
+    email ||
+    "(unknown)";
   return {
-    displayName: displayName || email || "(unknown)",
+    displayName: prettyName,
     domain,
-    key: `${nameKey}|${domain}`,
+    key: `${clusterBrand}|${domain}`,
   };
+}
+
+function scoreCleanupClient(g) {
+  const promoCount =
+    g.subtypes?.find?.((s) => s.subtype === "Promo/Marketing")?.cards?.length ||
+    g.promoCount ||
+    0;
+  let score = 0;
+  const count = g.cards?.length ?? g.count ?? 0;
+  score += Math.min(count, 40) * 10;
+  if (count >= 5) score += 35;
+  if (count >= 10) score += 45;
+  if (g.hasListUnsubscribe) score += 45;
+  score += promoCount * 28;
+  score += (g.deleteCount || 0) * 22;
+  if (g.bulkFrom) score += 15;
+  if (
+    count === 1 &&
+    !g.hasListUnsubscribe &&
+    promoCount === 0 &&
+    !(g.deleteCount > 0)
+  ) {
+    score -= 60;
+  }
+  return score;
 }
 
 function classifySubtypeClient(card) {
@@ -848,9 +1015,15 @@ function rollupCardsBySender(cards) {
         hasListUnsubscribe: false,
         listUnsubscribeUrl: null,
         deleteCount: 0,
+        bulkFrom: false,
         subtypes: new Map(),
       };
       map.set(parsed.key, g);
+    } else if (
+      parsed.displayName.length > g.displayName.length &&
+      !parsed.displayName.includes("@")
+    ) {
+      g.displayName = parsed.displayName;
     }
     g.cards.push(card);
     if (card.hasListUnsubscribe) g.hasListUnsubscribe = true;
@@ -858,6 +1031,7 @@ function rollupCardsBySender(cards) {
       g.listUnsubscribeUrl = card.listUnsubscribeUrl;
     }
     if (isDeleteCard(card)) g.deleteCount += 1;
+    if (BULK_SENDER_RE.test(card.from || "")) g.bulkFrom = true;
     let sub = g.subtypes.get(subtype);
     if (!sub) {
       sub = { subtype, cards: [], subjects: [] };
@@ -867,19 +1041,61 @@ function rollupCardsBySender(cards) {
     const subj = (card.subject || "(no subject)").trim();
     if (subj) sub.subjects.push(subj);
   }
-  return [...map.values()]
-    .map((g) => ({
-      ...g,
-      subtypes: SUBTYPE_ORDER.filter((s) => g.subtypes.has(s)).map((s) =>
-        g.subtypes.get(s),
-      ),
-    }))
-    .sort((a, b) => {
-      const byName = a.displayName
-        .toLowerCase()
-        .localeCompare(b.displayName.toLowerCase());
-      return byName || b.cards.length - a.cards.length;
-    });
+
+  const rollups = [...map.values()].map((g) => {
+    const subtypes = SUBTYPE_ORDER.filter((s) => g.subtypes.has(s)).map((s) =>
+      g.subtypes.get(s),
+    );
+    const shaped = { ...g, subtypes };
+    shaped.cleanupScore = scoreCleanupClient(shaped);
+    return shaped;
+  });
+
+  const featured = [];
+  const low = [];
+  for (const r of rollups) {
+    if (r.cards.length === 1 && r.cleanupScore < 20) low.push(r);
+    else featured.push(r);
+  }
+  featured.sort((a, b) => {
+    if (b.cleanupScore !== a.cleanupScore) return b.cleanupScore - a.cleanupScore;
+    if (b.cards.length !== a.cards.length) return b.cards.length - a.cards.length;
+    return a.displayName.toLowerCase().localeCompare(b.displayName.toLowerCase());
+  });
+
+  if (!low.length) return featured;
+
+  const bucketCards = low.flatMap((r) => r.cards);
+  const bucketSubjects = [];
+  for (const r of low) {
+    for (const s of r.subtypes) {
+      for (const subj of s.subjects) {
+        if (bucketSubjects.length < 8) {
+          bucketSubjects.push(`${r.displayName}: ${subj}`);
+        }
+      }
+    }
+  }
+  featured.push({
+    key: LOW_VOLUME_BUCKET_KEY,
+    displayName: "Other / low volume",
+    domain: "",
+    cards: bucketCards,
+    hasListUnsubscribe: low.some((r) => r.hasListUnsubscribe),
+    listUnsubscribeUrl:
+      low.find((r) => r.listUnsubscribeUrl)?.listUnsubscribeUrl || null,
+    deleteCount: low.reduce((n, r) => n + (r.deleteCount || 0), 0),
+    cleanupScore: -1000,
+    isLowVolumeBucket: true,
+    subtypes: [
+      {
+        subtype: "Other",
+        cards: bucketCards,
+        subjects: bucketSubjects,
+      },
+    ],
+  });
+  return featured;
 }
 
 /** @deprecated alias kept for tests / older call sites */
@@ -924,12 +1140,33 @@ function setBoardView(view) {
   localStorage.setItem("boardView", boardView);
   if (boardView === "sender") ensureSenderSearchFetchLimit();
   syncBoardViewUi();
+  syncLoadNextButton();
   renderBoard(allCards);
+}
+
+function syncLoadNextButton() {
+  const lim = currentFetchLimitLabel();
+  if (btnLoadNextBatch) {
+    btnLoadNextBatch.hidden = boardView !== "sender";
+    btnLoadNextBatch.disabled = !triageHasMore || actionInFlight;
+    btnLoadNextBatch.textContent = `Load next ${lim}`;
+  }
+  if (senderBatchStatus) {
+    senderBatchStatus.hidden = boardView !== "sender";
+    const boardN = allCards.length;
+    senderBatchStatus.textContent = boardN
+      ? `On board: ${boardN} · next offset ${fetchOffset}${
+          triageHasMore ? "" : " · end of batch window"
+        }`
+      : `Batch size ${lim} (raise Limit up to 500). Load next after Triage.`;
+  }
 }
 
 function createSenderGroupElement(group) {
   const el = document.createElement("div");
-  el.className = "sender-group";
+  el.className = group.isLowVolumeBucket
+    ? "sender-group sender-group-low"
+    : "sender-group";
   el.dataset.groupKey = group.key;
   const n = group.cards.length;
   const expanded = expandedGroupKeys.has(group.key);
@@ -939,26 +1176,29 @@ function createSenderGroupElement(group) {
       : "Move group to Gmail Trash (recoverable)"
     : "Set ALLOW_WRITE_ACTIONS=true in .env and restart";
 
-  const unsubHtml = group.hasListUnsubscribe
-    ? group.listUnsubscribeUrl
-      ? `<button type="button" class="secondary" data-group-unsub title="${escapeHtml(
-          group.listUnsubscribeUrl,
-        )}">Unsubscribe</button>`
-      : `<span class="badge badge-gmail badge-unsub" title="List-Unsubscribe present (no URL)">Unsub</span>`
-    : "";
+  const unsubHtml =
+    !group.isLowVolumeBucket && group.hasListUnsubscribe
+      ? group.listUnsubscribeUrl
+        ? `<button type="button" class="secondary" data-group-unsub title="${escapeHtml(
+            group.listUnsubscribeUrl,
+          )}">Unsubscribe</button>`
+        : `<span class="badge badge-gmail badge-unsub" title="List-Unsubscribe present (no URL)">Unsub</span>`
+      : "";
 
-  const subtypeBits = group.subtypes
-    .map(
-      (s) =>
-        `<span class="badge-subtype" title="${escapeHtml(s.subtype)}">${escapeHtml(
-          s.subtype,
-        )} ${s.cards.length}</span>`,
-    )
-    .join("");
+  const subtypeBits = group.isLowVolumeBucket
+    ? `<span class="badge-subtype">singletons</span>`
+    : group.subtypes
+        .map(
+          (s) =>
+            `<span class="badge-subtype" title="${escapeHtml(s.subtype)}">${escapeHtml(
+              s.subtype,
+            )} ${s.cards.length}</span>`,
+        )
+        .join("");
 
   const expandBlocks = group.subtypes
     .map((s) => {
-      const showSubtype = group.subtypes.length > 1;
+      const showSubtype = !group.isLowVolumeBucket && group.subtypes.length > 1;
       const subjects = s.subjects
         .map((subj) => `<li>${escapeHtml(subj)}</li>`)
         .join("");
@@ -1002,8 +1242,12 @@ function createSenderGroupElement(group) {
         } title="${escapeHtml(writeTip)}">Delete all ${n}</button>
         ${unsubHtml}
         <button type="button" class="secondary" data-group-keep>Keep all</button>
-        <button type="button" class="thumb-btn" data-group-vote="up" title="Train: keep this sender">Thumbs up</button>
-        <button type="button" class="thumb-btn" data-group-vote="down" title="Train: prefer delete for this sender">Thumbs down</button>
+        ${
+          group.isLowVolumeBucket
+            ? ""
+            : `<button type="button" class="thumb-btn" data-group-vote="up" title="Train: keep this sender">Thumbs up</button>
+        <button type="button" class="thumb-btn" data-group-vote="down" title="Train: prefer delete for this sender">Thumbs down</button>`
+        }
       </div>
     </div>
     <div class="sender-group-expand" ${expanded ? "" : "hidden"}>${
@@ -1018,14 +1262,16 @@ function renderSenderBoard(tabCards) {
   const groups = rollupCardsBySender(tabCards);
   senderGroupList.textContent = "";
   const fetchLim = currentFetchLimitLabel();
+  const featured = groups.filter((g) => !g.isLowVolumeBucket).length;
   if (senderGroupSummary) {
     senderGroupSummary.hidden = false;
     senderGroupSummary.textContent = groups.length
-      ? `${groups.length} sender${groups.length === 1 ? "" : "s"} · ${
+      ? `${featured} cleanup sender${featured === 1 ? "" : "s"} · ${
           tabCards.length
-        } email${tabCards.length === 1 ? "" : "s"} in ${activeBoardTab} · fetch limit ${fetchLim}`
-      : `No emails in ${activeBoardTab} · fetch limit ${fetchLim}`;
+        } email${tabCards.length === 1 ? "" : "s"} in ${activeBoardTab} · batch ${fetchLim}`
+      : `No emails in ${activeBoardTab} · batch ${fetchLim}`;
   }
+  syncLoadNextButton();
   if (!groups.length) {
     const empty = document.createElement("div");
     empty.className = "empty-column";
@@ -1602,10 +1848,9 @@ testGmailBtn.addEventListener("click", async () => {
   }
 });
 
-triageBtn.addEventListener("click", async () => {
+async function runTriageBatch({ accumulate }) {
   const scope = readScopeOptions();
-  // Align the visible board tab with the triage scope (All stays on current tab).
-  if (scope.scope !== "all") {
+  if (!accumulate && scope.scope !== "all") {
     const map = {
       primary: "Primary",
       promotions: "Promotions",
@@ -1616,19 +1861,32 @@ triageBtn.addEventListener("click", async () => {
     activeBoardTab = map[scope.scope] || "Primary";
     localStorage.setItem("boardTab", activeBoardTab);
   }
+  const offset = accumulate ? fetchOffset : 0;
+  if (!accumulate) {
+    fetchOffset = 0;
+    triageHasMore = false;
+  }
+  const body = {
+    ...scope,
+    offset,
+    accumulate: Boolean(accumulate),
+  };
   append(
     "system",
-    scope.scope === "all"
-      ? `Scanning all Gmail tabs (last ${scope.lookbackDays}d, limited per tab)…`
-      : `Triaging Gmail ${scope.scope} (last ${scope.lookbackDays}d, fetch ${scope.limit} headers)…`,
+    accumulate
+      ? `Loading next ${scope.limit} (offset ${offset})…`
+      : scope.scope === "all"
+        ? `Scanning all Gmail tabs (last ${scope.lookbackDays}d, limited per tab)…`
+        : `Triaging Gmail ${scope.scope} (last ${scope.lookbackDays}d, batch ${scope.limit})…`,
   );
   await runAsyncTask({
-    button: triageBtn,
+    button: accumulate && btnLoadNextBatch ? btnLoadNextBatch : triageBtn,
     startPath: "/api/triage-async",
-    startBody: scope,
+    startBody: body,
     onSuccess: (result) => {
       applyBoardFromResult(result);
       const n = Array.isArray(result.cards) ? result.cards.length : 0;
+      const batch = result.batchFetched ?? n;
       const counts = result.tabCounts
         ? Object.entries(result.tabCounts)
             .map(([k, v]) => `${k}:${v}`)
@@ -1636,12 +1894,29 @@ triageBtn.addEventListener("click", async () => {
         : "";
       append(
         "agent",
-        `${result.headline || "Triage complete"}\nBoard updated with ${n} card${n === 1 ? "" : "s"}${
+        `${result.headline || "Triage complete"}\nFetched ${batch} of batch ${
+          scope.limit
+        } · ${n} on board${result.hasMore ? " · more available" : ""}${
           counts ? ` (${counts})` : ""
-        }. Use the Gmail tab bar to switch buckets.`,
+        }.`,
       );
     },
   });
+}
+
+triageBtn.addEventListener("click", async () => {
+  await runTriageBatch({ accumulate: false });
+});
+
+btnLoadNextBatch?.addEventListener("click", async () => {
+  if (!triageHasMore) {
+    showToast(
+      "No more messages in this batch window — raise Limit or widen Days.",
+      "warn",
+    );
+    return;
+  }
+  await runTriageBatch({ accumulate: true });
 });
 
 digestBtn.addEventListener("click", async () => {

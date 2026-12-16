@@ -606,11 +606,15 @@ export function createAppServer(opts: {
               | "forums"
               | "all";
             limit?: number;
+            offset?: number;
+            accumulate?: boolean;
           };
           const result = await triage.triageMailbox(body.mailbox ?? "gmail", undefined, {
             lookbackDays: body.lookbackDays,
             scope: body.scope,
             limit: body.limit,
+            offset: body.offset,
+            accumulate: body.accumulate,
           });
           noteLiveFetchSuccess(
             result.fetchedCount ?? result.cards?.length ?? 0,
@@ -632,6 +636,8 @@ export function createAppServer(opts: {
               | "forums"
               | "all";
             limit?: number;
+            offset?: number;
+            accumulate?: boolean;
           };
 
           const taskId = randomUUID();
@@ -659,6 +665,8 @@ export function createAppServer(opts: {
                   lookbackDays: body.lookbackDays,
                   scope: body.scope,
                   limit: body.limit,
+                  offset: body.offset,
+                  accumulate: body.accumulate,
                 },
               );
               noteLiveFetchSuccess(
