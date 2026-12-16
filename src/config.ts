@@ -31,9 +31,10 @@ const schema = z.object({
 
   // Low-memory LLM chunk size (how many messages per model call). Does NOT cap fetch.
   MAIL_BATCH_SIZE: z.coerce.number().int().min(1).max(50).default(5),
-  // How many messages to pull from a live mailbox for triage/digest.
+  // How many messages to pull from a live mailbox for triage/digest / sender grouping.
   // Fixture mode ignores this and always loads the full sample set.
-  MAIL_FETCH_LIMIT: z.coerce.number().int().min(1).max(100).default(50),
+  // Default 200 so By-sender clustering sees a useful slice; LLM still uses MAIL_BATCH_SIZE.
+  MAIL_FETCH_LIMIT: z.coerce.number().int().min(1).max(500).default(200),
   // Only consider live mail newer than this many days (IMAP SINCE / Gmail newer_than).
   MAIL_LOOKBACK_DAYS: z.coerce.number().int().min(1).max(365).default(14),
   // Default Gmail tab to scan. Primary is the focus; other tabs are bonus.
@@ -41,7 +42,7 @@ const schema = z.object({
     .enum(["primary", "promotions", "social", "updates", "forums", "all"])
     .default("primary"),
   // When MAIL_SCOPE=all (or Scan all tabs), cap per tab.
-  MAIL_PER_TAB_LIMIT: z.coerce.number().int().min(1).max(50).default(15),
+  MAIL_PER_TAB_LIMIT: z.coerce.number().int().min(1).max(100).default(25),
   MAIL_FETCH_DELAY_MS: z.coerce.number().int().min(0).default(250),
 
   GMAIL_USER: z.string().optional().default(""),
@@ -133,5 +134,5 @@ export function resolveMailFetchLimit(config: AppConfig): number {
   if (config.MAIL_MODE === "fixture") {
     return 1000;
   }
-  return Math.min(100, Math.max(1, config.MAIL_FETCH_LIMIT));
+  return Math.min(500, Math.max(1, config.MAIL_FETCH_LIMIT));
 }

@@ -31,7 +31,8 @@ const MIME: Record<string, string> = {
 
 function assetVersion(filePath: string): string {
   try {
-    return String(statSync(filePath).mtimeMs | 0);
+    // Unsigned 32-bit so cache-bust query stays a positive digit string.
+    return String(statSync(filePath).mtimeMs >>> 0);
   } catch {
     return String(Date.now());
   }
@@ -106,6 +107,8 @@ export function createAppServer(opts: {
     percent: number;
     etaSeconds?: number | null;
     cards?: unknown[];
+    groupCount?: number;
+    senderCount?: number;
   };
 
   type TaskState = {
@@ -148,6 +151,14 @@ export function createAppServer(opts: {
       percent: Math.max(0, Math.min(100, Number(u.percent ?? t.progress?.percent ?? 0))),
       etaSeconds: u.etaSeconds === undefined ? t.progress?.etaSeconds ?? null : u.etaSeconds,
       cards: Array.isArray(u.cards) ? u.cards : t.progress?.cards,
+      groupCount:
+        typeof u.groupCount === "number"
+          ? u.groupCount
+          : t.progress?.groupCount,
+      senderCount:
+        typeof u.senderCount === "number"
+          ? u.senderCount
+          : t.progress?.senderCount,
     };
     if (Array.isArray(u.cards)) t.cards = u.cards;
     t.updatedAt = Date.now();

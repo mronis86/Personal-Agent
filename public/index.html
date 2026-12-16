@@ -44,7 +44,7 @@
             </label>
             <label class="mini-field">
               Limit
-              <input id="mail-fetch-limit" type="number" min="1" max="100" value="50" />
+              <input id="mail-fetch-limit" type="number" min="1" max="500" value="200" />
             </label>
             <div class="actions actions-primary">
               <button id="btn-test-gmail" type="button" class="secondary">Test Gmail</button>
@@ -96,6 +96,12 @@
           <ul id="digest-important" class="digest-important"></ul>
         </section>
 
+        <div class="board-view-bar" role="group" aria-label="Board view">
+          <button type="button" class="view-btn active" data-board-view="columns" id="view-columns">Keep / Delete</button>
+          <button type="button" class="view-btn" data-board-view="sender" id="view-sender">By sender</button>
+          <span id="sender-group-summary" class="sender-group-summary" hidden></span>
+        </div>
+
         <div id="layout" class="layout">
           <div id="board-two" class="kanban kanban-two" aria-label="Keep vs Suggested delete">
             <section class="column" data-bucket="keep">
@@ -113,6 +119,10 @@
               <p class="column-hint">Clear junk/marketing — confirm before Trash (recoverable ~30 days).</p>
               <div class="column-cards" id="col-Delete"></div>
             </section>
+          </div>
+          <div id="board-sender" class="sender-board" aria-label="By sender groups" hidden>
+            <p class="column-hint">Clustered by sender + subtype (Orders, Shipping, Receipts, Promo, Other). Expand for cards. Delete all still uses Trash-only + confirm.</p>
+            <div id="sender-group-list" class="sender-group-list"></div>
           </div>
         </div>
 

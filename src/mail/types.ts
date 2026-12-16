@@ -49,6 +49,8 @@ export type MessageSummary = {
   gmailTab?: GmailTab | null;
   /** True when List-Unsubscribe header is present */
   hasListUnsubscribe?: boolean;
+  /** First http(s) URL from List-Unsubscribe when present (link-first unsubscribe). */
+  listUnsubscribeUrl?: string | null;
 };
 
 export type MessageDetail = MessageSummary & {

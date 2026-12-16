@@ -13,6 +13,13 @@ import {
   createCategoryStore,
 } from "../mail/categories.js";
 import { displayGmailLabels } from "../mail/gmail-labels.js";
+import {
+  classifySubtype,
+  clusterBySender,
+  summarizeGroupCounts,
+  type SenderGroup,
+  type SenderSubtype,
+} from "../mail/sender-groups.js";
 import type { MailServices } from "../mail/index.js";
 import type {
   CleanupSuggestion,
@@ -51,6 +58,9 @@ export type TriageCard = {
   gmailTab?: string | null;
   gmailLabels?: string[];
   hasListUnsubscribe?: boolean;
+  listUnsubscribeUrl?: string | null;
+  /** Deterministic sender subtype for By-sender grouping */
+  senderSubtype?: SenderSubtype;
   unread?: boolean;
   receivedAt?: string;
 };
@@ -67,6 +77,9 @@ export type ProgressUpdate = {
   etaSeconds?: number | null;
   /** Incremental cards for the board (classify/summarize) */
   cards?: TriageCard[];
+  /** Sender-group counts after heuristic classify */
+  groupCount?: number;
+  senderCount?: number;
 };
 
 export type ProgressFn = (update: ProgressUpdate | string) => void;
@@ -87,6 +100,7 @@ export type TriageResult = {
   messages: MessageSummary[];
   source: string;
   cards: TriageCard[];
+  groups?: SenderGroup[];
   usedFallback?: boolean;
   scope?: MailScope;
   tabCounts?: Partial<Record<GmailTab, number>>;
@@ -641,6 +655,8 @@ export function createTriageTools(
             : []
         ).slice(0, 2);
 
+      const senderSubtype = classifySubtype(m);
+
       partialCards.push({
         messageId: m.id,
         from: m.from,
@@ -655,6 +671,8 @@ export function createTriageTools(
         gmailTab: m.gmailTab ?? null,
         gmailLabels: displayGmailLabels(m.labels, m.gmailTab),
         hasListUnsubscribe: Boolean(m.hasListUnsubscribe),
+        listUnsubscribeUrl: m.listUnsubscribeUrl ?? null,
+        senderSubtype,
         unread: m.unread,
         receivedAt: m.receivedAt,
       });
@@ -667,14 +685,32 @@ export function createTriageTools(
       const percent =
         total === 0 ? 70 : Math.min(70, Math.round((i / total) * 70));
 
+      const liveGroups = clusterBySender(
+        partialCards.map((c) => ({
+          id: c.messageId,
+          from: c.from,
+          subject: c.subject,
+          snippet: c.summary,
+          labels: c.gmailLabels || [],
+          hasListUnsubscribe: c.hasListUnsubscribe,
+          listUnsubscribeUrl: c.listUnsubscribeUrl,
+          gmailTab: (c.gmailTab as GmailTab | null) ?? null,
+          category: c.category,
+          action: c.action,
+        })),
+      );
+      const groupStats = summarizeGroupCounts(liveGroups);
+
       emit(onStage, {
-        label: `Classifying ${i}/${total} emails`,
+        label: `Classifying ${i}/${total} emails · ${groupStats.groupCount} groups`,
         phase: "classify",
         current: i,
         total,
         percent,
         etaSeconds,
         cards: [...partialCards],
+        groupCount: groupStats.groupCount,
+        senderCount: groupStats.senderCount,
       });
 
       // Yield so the dashboard poll can see each increment on a slow lab UI.
@@ -719,30 +755,66 @@ export function createTriageTools(
     const cardSummaries = new Map<string, string>();
 
     const classifyMs = Date.now() - classifyStarted;
-    const batchCount = Math.max(1, Math.ceil(Math.max(total, 1) / llmBatchSize));
+    // Prefer heuristics for clear junk / receipts / shipping — LLM only on ambiguous keep cards.
+    const llmTargets = messages.filter((m) => {
+      const cat = categoryById[m.id];
+      const act = actionById[m.id];
+      const conf = deleteMetaById[m.id]?.confidence ?? 0;
+      if (cat === "Delete" && conf >= DELETE_CONFIDENCE_MIN) return false;
+      if (cat === "Receipts") return false;
+      const subtype = classifySubtype(m);
+      if (subtype === "Orders" || subtype === "Shipping") return false;
+      if (act === "delete" && conf >= DELETE_CONFIDENCE_MIN) return false;
+      return true;
+    });
+    const batchCount = Math.max(
+      1,
+      Math.ceil(Math.max(llmTargets.length, 1) / llmBatchSize),
+    );
     // Rough summarize ETA scales with LLM batch count on slow CPU models.
     const summarizeEtaGuess = Math.max(
-      30,
-      Math.round(Math.max(classifyMs / 1000, 15) * batchCount),
+      20,
+      Math.round(
+        Math.max(classifyMs / 1000, 10) *
+          Math.max(1, Math.ceil(llmTargets.length / llmBatchSize)),
+      ),
     );
     const summarizeStarted = Date.now();
+    const finalGroupStats = summarizeGroupCounts(
+      clusterBySender(
+        partialCards.map((c) => ({
+          id: c.messageId,
+          from: c.from,
+          subject: c.subject,
+          snippet: c.summary,
+          labels: c.gmailLabels || [],
+          hasListUnsubscribe: c.hasListUnsubscribe,
+          listUnsubscribeUrl: c.listUnsubscribeUrl,
+          gmailTab: (c.gmailTab as GmailTab | null) ?? null,
+          category: c.category,
+          action: c.action,
+        })),
+      ),
+    );
 
     try {
       emit(onStage, {
-        label: `Summarizing with model (batch 1/${batchCount})…`,
+        label: `Summarizing with model (${llmTargets.length}/${total} ambiguous; ${finalGroupStats.groupCount} groups)…`,
         phase: "summarize",
         current: 0,
         total,
         percent: 72,
         etaSeconds: summarizeEtaGuess,
         cards: [...partialCards],
+        groupCount: finalGroupStats.groupCount,
+        senderCount: finalGroupStats.senderCount,
       });
 
       const narrativeResponse = await llm.complete(
         TRIAGE_SYSTEM,
         [
           `Inbox already categorized — write NARRATIVE + HEADLINE + CATEGORIES + CLEANUP.`,
-          `Fetched: ${total} messages. LLM batch size: ${llmBatchSize}.`,
+          `Fetched: ${total} messages. Sender groups: ${finalGroupStats.groupCount}. LLM targets: ${llmTargets.length} (skipped clear delete/order/shipping/receipt). Batch size: ${llmBatchSize}.`,
           `Headline seed: ${headline}`,
           `Catalog:`,
           `${catalog}`,
@@ -781,7 +853,7 @@ export function createTriageTools(
 
       for (let batchIndex = 0; batchIndex < batchCount; batchIndex++) {
         const start = batchIndex * llmBatchSize;
-        const chunk = messages.slice(start, start + llmBatchSize);
+        const chunk = llmTargets.slice(start, start + llmBatchSize);
         if (chunk.length === 0) break;
 
         const messageHints = chunk
@@ -799,7 +871,7 @@ export function createTriageTools(
           (Date.now() - summarizeStarted) / 1000,
         );
         emit(onStage, {
-          label: `Summarizing with model (batch ${batchIndex + 1}/${batchCount})…`,
+          label: `Summarizing with model (batch ${batchIndex + 1}/${batchCount}, ${llmTargets.length} ambiguous)…`,
           phase: "summarize",
           current: Math.min(total, start + chunk.length),
           total,
@@ -809,6 +881,8 @@ export function createTriageTools(
           ),
           etaSeconds: Math.max(5, summarizeEtaGuess - summarizeElapsed),
           cards: [...partialCards],
+          groupCount: finalGroupStats.groupCount,
+          senderCount: finalGroupStats.senderCount,
         });
 
         const cardResponse = await llm.complete(
@@ -820,7 +894,7 @@ export function createTriageTools(
             "No other sections.",
           ].join("\n"),
           [
-            `Batch ${batchIndex + 1}/${batchCount} of ${total} fetched messages.`,
+            `Batch ${batchIndex + 1}/${batchCount} of ${llmTargets.length} ambiguous messages (${total} fetched).`,
             `Messages:`,
             messageHints,
           ].join("\n"),
@@ -854,6 +928,8 @@ export function createTriageTools(
               Math.floor((Date.now() - summarizeStarted) / 1000),
           ),
           cards: [...partialCards],
+          groupCount: finalGroupStats.groupCount,
+          senderCount: finalGroupStats.senderCount,
         });
         narrative = fallbackNarrative(headline, categories, suggestions);
       }
@@ -870,6 +946,8 @@ export function createTriageTools(
         percent: 90,
         etaSeconds: null,
         cards: [...partialCards],
+        groupCount: finalGroupStats.groupCount,
+        senderCount: finalGroupStats.senderCount,
       });
       narrative = fallbackNarrative(headline, categories, suggestions);
     }
@@ -901,19 +979,39 @@ export function createTriageTools(
         gmailTab: m.gmailTab ?? null,
         gmailLabels: displayGmailLabels(m.labels, m.gmailTab),
         hasListUnsubscribe: Boolean(m.hasListUnsubscribe),
+        listUnsubscribeUrl: m.listUnsubscribeUrl ?? null,
+        senderSubtype: classifySubtype(m),
         unread: m.unread,
         receivedAt: m.receivedAt,
       };
     });
 
+    const groups = clusterBySender(
+      cards.map((c) => ({
+        id: c.messageId,
+        from: c.from,
+        subject: c.subject,
+        snippet: c.summary,
+        labels: c.gmailLabels || [],
+        hasListUnsubscribe: c.hasListUnsubscribe,
+        listUnsubscribeUrl: c.listUnsubscribeUrl,
+        gmailTab: (c.gmailTab as GmailTab | null) ?? null,
+        category: c.category,
+        action: c.action,
+      })),
+    );
+    const doneStats = summarizeGroupCounts(groups);
+
     emit(onStage, {
-      label: "Done.",
+      label: `Done · ${doneStats.groupCount} sender groups.`,
       phase: "done",
       current: total,
       total,
       percent: 100,
       etaSeconds: 0,
       cards,
+      groupCount: doneStats.groupCount,
+      senderCount: doneStats.senderCount,
     });
 
     const model = categoryStore.getModel();
@@ -927,6 +1025,7 @@ export function createTriageTools(
       source: mail.get(mailbox).label,
       usedFallback,
       cards,
+      groups,
       scope,
       tabCounts: tabCountsFromCards(cards),
       categoryModel: model,

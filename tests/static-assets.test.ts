@@ -25,6 +25,10 @@ describe("static UI assets", () => {
       /\.kanban(?:-two)?\s*,\s*\.kanban(?:-two)?\s*\{[^}]*grid-template-columns:\s*repeat\(\s*2\s*,\s*minmax\(0,\s*1fr\)\)/s,
     );
     expect(css).not.toMatch(/grid-template-columns:\s*repeat\(\s*[356]\s*,/);
+    expect(css).toMatch(/\.sender-group/);
+    const htmlSrc = readFileSync(join(process.cwd(), "public/index.html"), "utf8");
+    expect(htmlSrc).toMatch(/data-board-view="sender"/);
+    expect(htmlSrc).toMatch(/id="board-sender"/);
 
     const dataDir = mkdtempSync(join(tmpdir(), "pa-static-"));
     const config = loadConfig({

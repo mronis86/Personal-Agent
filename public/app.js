@@ -42,9 +42,17 @@ let pendingDeleteItems = [];
 let allCards = [];
 let activeBoardTab = localStorage.getItem("boardTab") || "Primary";
 let selectedScope = localStorage.getItem("mailScope") || "primary";
+let boardView = localStorage.getItem("boardView") || "columns";
+let expandedGroupKeys = new Set();
 let lastConn = null;
 let actionInFlight = false;
 const toastHost = document.getElementById("toast-host");
+const boardTwo = document.getElementById("board-two");
+const boardSender = document.getElementById("board-sender");
+const senderGroupList = document.getElementById("sender-group-list");
+const senderGroupSummary = document.getElementById("sender-group-summary");
+const viewColumnsBtn = document.getElementById("view-columns");
+const viewSenderBtn = document.getElementById("view-sender");
 
 // Idle: never show the working indicator.
 workIndicator.hidden = true;
@@ -158,8 +166,16 @@ function startWorkingIndicator(targetButton, initialStage) {
 
       const current = Number(p.current ?? 0);
       const total = Number(p.total ?? 0);
+      const groupCount = Number(p.groupCount ?? 0);
+      const senderCount = Number(p.senderCount ?? 0);
       if (total > 0) {
-        workCount.textContent = `${current}/${total} emails`;
+        const groupBit =
+          groupCount > 0
+            ? ` · ${groupCount} group${groupCount === 1 ? "" : "s"}${
+                senderCount ? ` / ${senderCount} sender${senderCount === 1 ? "" : "s"}` : ""
+              }`
+            : "";
+        workCount.textContent = `${current}/${total} emails${groupBit}`;
       } else if (p.phase === "fetch") {
         workCount.textContent = "Fetching…";
       } else {
@@ -284,10 +300,20 @@ function syncWriteUi(flags = {}) {
 }
 
 function updateDeleteAllButton() {
-  const n = document.querySelectorAll("#col-Delete .card").length;
+  const tabCards = allCards.filter(
+    (c) => (c.gmailTab || "Primary") === activeBoardTab,
+  );
+  const deleteCards = tabCards.filter(isDeleteCard);
+  const n =
+    boardView === "columns"
+      ? document.querySelectorAll("#col-Delete .card").length
+      : deleteCards.length;
+  const keepN =
+    boardView === "columns"
+      ? document.querySelectorAll("#col-Keep .card").length
+      : tabCards.length - deleteCards.length;
   deleteAllBtn.textContent = `Delete all ${n}`;
   deleteAllBtn.disabled = !allowWriteActions || n === 0;
-  const keepN = document.querySelectorAll("#col-Keep .card").length;
   const keepCount = document.getElementById("count-keep");
   const delCount = document.getElementById("count-delete");
   if (keepCount) keepCount.textContent = String(keepN);
@@ -321,7 +347,7 @@ function readScopeOptions() {
   );
   const limit = Math.max(
     1,
-    Math.min(100, Number(mailFetchLimitEl.value) || 50),
+    Math.min(500, Number(mailFetchLimitEl.value) || 200),
   );
   return {
     lookbackDays,
@@ -675,13 +701,231 @@ function updateTabCounts(cards) {
   }
 }
 
+// Mirrors src/mail/sender-groups.ts heuristics (keep in sync for fixture demos).
+const ORDER_RE =
+  /\b(order\s*#?\s*\d+|your order|ordered|order confirmation|preparing your order|order (?:has been )?placed|thanks for (?:your )?order)\b/i;
+const SHIPPING_RE =
+  /\b(shipped|shipping|out for delivery|delivered|tracking|track your package|package (?:was )?delivered|on the way|in transit)\b/i;
+const RECEIPT_RE =
+  /\b(receipt|invoice|payment (?:of|received)|your receipt|paid|billing statement|purchase confirmation)\b/i;
+const PROMO_RE =
+  /(sale|% off|\$\d+|last hours?|last chance|shop now|free shipping|deal|flash|coupon|promo|ends tonight|from \$\d+)/i;
+const BULK_SENDER_RE =
+  /(noreply|no-reply|no_reply|donotreply|do-not-reply|newsletter|digest|notify|notifications?|marketing|promo|offers?|info@|information@|hello@|hi@|team@|news@|mailer|updates@|sales@)/i;
+
+function parseSenderClient(from) {
+  const raw = String(from || "").trim();
+  const angle = /^(.*?)\s*<([^>]+)>\s*$/.exec(raw);
+  let displayName = "";
+  let email = "";
+  if (angle) {
+    displayName = angle[1].replace(/^["']|["']$/g, "").trim();
+    email = angle[2].trim().toLowerCase();
+  } else if (raw.includes("@")) {
+    email = raw.toLowerCase();
+    displayName = raw.split("@")[0] || "";
+  } else {
+    displayName = raw;
+  }
+  const domain = email.includes("@")
+    ? email.split("@").pop().toLowerCase()
+    : "unknown";
+  const nameKey = (displayName || email.split("@")[0] || "unknown")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+  return {
+    displayName: displayName || email || "(unknown)",
+    domain,
+    key: `${nameKey}|${domain}`,
+  };
+}
+
+function classifySubtypeClient(card) {
+  if (card.senderSubtype) return card.senderSubtype;
+  const blob = `${card.subject || ""} ${card.summary || ""}`;
+  const labels = (card.gmailLabels || card.labels || []).map((l) =>
+    String(l).toUpperCase(),
+  );
+  const hasPurchase = labels.some((l) => l.includes("PURCHASE"));
+  const hasUnsub = Boolean(card.hasListUnsubscribe);
+  const bulk = BULK_SENDER_RE.test(card.from || "");
+  const promoLang = PROMO_RE.test(blob);
+  const tab = card.gmailTab;
+  if (SHIPPING_RE.test(blob)) return "Shipping";
+  if (RECEIPT_RE.test(blob) || hasPurchase) return "Receipts";
+  if (ORDER_RE.test(blob)) return "Orders";
+  if (
+    (hasUnsub && (promoLang || bulk)) ||
+    (promoLang && bulk) ||
+    (tab === "Promotions" && (promoLang || hasUnsub || bulk))
+  ) {
+    return "Promo/Marketing";
+  }
+  return "Other";
+}
+
+function clusterCardsBySender(cards) {
+  const map = new Map();
+  for (const card of cards) {
+    const parsed = parseSenderClient(card.from);
+    const subtype = classifySubtypeClient(card);
+    const groupKey = `${parsed.key}|${subtype}`;
+    let g = map.get(groupKey);
+    if (!g) {
+      g = {
+        key: groupKey,
+        displayName: parsed.displayName,
+        domain: parsed.domain,
+        subtype,
+        cards: [],
+        sampleSubjects: [],
+        hasListUnsubscribe: false,
+        listUnsubscribeUrl: null,
+        deleteCount: 0,
+      };
+      map.set(groupKey, g);
+    }
+    g.cards.push(card);
+    const subj = (card.subject || "(no subject)").trim();
+    if (subj && !g.sampleSubjects.includes(subj) && g.sampleSubjects.length < 3) {
+      g.sampleSubjects.push(subj);
+    }
+    if (card.hasListUnsubscribe) g.hasListUnsubscribe = true;
+    if (!g.listUnsubscribeUrl && card.listUnsubscribeUrl) {
+      g.listUnsubscribeUrl = card.listUnsubscribeUrl;
+    }
+    if (isDeleteCard(card)) g.deleteCount += 1;
+  }
+  return [...map.values()].sort((a, b) => {
+    const an = `${a.displayName}\0${a.subtype}`.toLowerCase();
+    const bn = `${b.displayName}\0${b.subtype}`.toLowerCase();
+    return an.localeCompare(bn) || b.cards.length - a.cards.length;
+  });
+}
+
+function syncBoardViewUi() {
+  const isSender = boardView === "sender";
+  if (boardTwo) boardTwo.hidden = isSender;
+  if (boardSender) boardSender.hidden = !isSender;
+  if (viewColumnsBtn) viewColumnsBtn.classList.toggle("active", !isSender);
+  if (viewSenderBtn) viewSenderBtn.classList.toggle("active", isSender);
+}
+
+function setBoardView(view) {
+  boardView = view === "sender" ? "sender" : "columns";
+  localStorage.setItem("boardView", boardView);
+  syncBoardViewUi();
+  renderBoard(allCards);
+}
+
+function createSenderGroupElement(group) {
+  const el = document.createElement("div");
+  el.className = "sender-group";
+  el.dataset.groupKey = group.key;
+  const n = group.cards.length;
+  const expanded = expandedGroupKeys.has(group.key);
+  const writeTip = allowWriteActions
+    ? writeDryRun
+      ? "Dry-run: simulated only"
+      : "Move group to Gmail Trash (recoverable)"
+    : "Set ALLOW_WRITE_ACTIONS=true in .env and restart";
+
+  const unsubHtml = group.hasListUnsubscribe
+    ? group.listUnsubscribeUrl
+      ? `<button type="button" class="secondary" data-group-unsub title="${escapeHtml(
+          group.listUnsubscribeUrl,
+        )}">Unsubscribe</button>`
+      : `<span class="badge badge-gmail badge-unsub" title="List-Unsubscribe present (no URL)">Unsub</span>`
+    : "";
+
+  el.innerHTML = `
+    <div class="sender-group-head">
+      <div style="min-width:0;">
+        <div class="sender-group-title">${escapeHtml(group.displayName)}</div>
+        <div class="sender-group-meta">
+          <span class="badge-subtype">${escapeHtml(group.subtype)}</span>
+          <span class="badge-count">${n} email${n === 1 ? "" : "s"}</span>
+          <span class="badge-count" title="domain">${escapeHtml(group.domain)}</span>
+          ${
+            group.deleteCount
+              ? `<span class="badge badge-action-delete">${group.deleteCount} suggested delete</span>`
+              : ""
+          }
+        </div>
+        <ul class="sender-group-samples">
+          ${group.sampleSubjects
+            .map((s) => `<li>${escapeHtml(s)}</li>`)
+            .join("")}
+        </ul>
+      </div>
+      <div class="sender-group-actions">
+        <button type="button" class="secondary" data-group-expand>${
+          expanded ? "Collapse" : "Expand"
+        }</button>
+        <button type="button" class="secondary" data-group-keep>Keep all</button>
+        <button type="button" class="danger" data-group-delete ${
+          allowWriteActions ? "" : "disabled"
+        } title="${escapeHtml(writeTip)}">Delete all ${n}</button>
+        ${unsubHtml}
+        <button type="button" class="thumb-btn" data-group-vote="up" title="Train: keep this sender/subtype">Thumbs up</button>
+        <button type="button" class="thumb-btn" data-group-vote="down" title="Train: prefer delete for this sender/subtype">Thumbs down</button>
+      </div>
+    </div>
+    <div class="sender-group-expand" ${expanded ? "" : "hidden"}></div>
+  `;
+
+  if (expanded) {
+    const expandHost = el.querySelector(".sender-group-expand");
+    for (const card of group.cards) {
+      expandHost.appendChild(createCardElement(card));
+    }
+  }
+  return el;
+}
+
+function renderSenderBoard(tabCards) {
+  if (!senderGroupList) return;
+  const groups = clusterCardsBySender(tabCards);
+  senderGroupList.textContent = "";
+  if (senderGroupSummary) {
+    senderGroupSummary.hidden = groups.length === 0;
+    const senders = new Set(groups.map((g) => `${g.displayName}|${g.domain}`));
+    senderGroupSummary.textContent = groups.length
+      ? `${groups.length} group${groups.length === 1 ? "" : "s"} · ${senders.size} sender${
+          senders.size === 1 ? "" : "s"
+        }`
+      : "";
+  }
+  if (!groups.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-column";
+    empty.textContent = "No emails in this tab";
+    senderGroupList.appendChild(empty);
+    return;
+  }
+  for (const g of groups) {
+    senderGroupList.appendChild(createSenderGroupElement(g));
+  }
+}
+
 function renderBoard(cards) {
   allCards = Array.isArray(cards) ? cards : [];
   updateTabCounts(allCards);
+  syncBoardViewUi();
 
   const tabCards = allCards.filter(
     (c) => (c.gmailTab || "Primary") === activeBoardTab,
   );
+
+  if (boardView === "sender") {
+    renderSenderBoard(tabCards);
+    updateDeleteAllButton();
+    syncWriteUi();
+    return;
+  }
+
+  if (senderGroupSummary) senderGroupSummary.hidden = true;
 
   const keepCol = document.getElementById("col-Keep");
   const delCol = document.getElementById("col-Delete");
@@ -978,7 +1222,19 @@ deleteAllBtn.addEventListener("click", () => {
     append("error", msg);
     return;
   }
-  const items = [...document.querySelectorAll("#col-Delete .card")].map(cardPayload);
+  const items =
+    boardView === "columns"
+      ? [...document.querySelectorAll("#col-Delete .card")].map(cardPayload)
+      : allCards
+          .filter(
+            (c) =>
+              (c.gmailTab || "Primary") === activeBoardTab && isDeleteCard(c),
+          )
+          .map((c) => ({
+            messageId: c.messageId,
+            sender: c.from,
+            subject: c.subject,
+          }));
   if (!items.length) return;
   openDeleteConfirm(items);
 });
@@ -1036,6 +1292,158 @@ gmailTabBar.addEventListener("click", (e) => {
   activeBoardTab = btn.dataset.boardTab;
   localStorage.setItem("boardTab", activeBoardTab);
   renderBoard(allCards);
+});
+
+viewColumnsBtn?.addEventListener("click", () => setBoardView("columns"));
+viewSenderBtn?.addEventListener("click", () => setBoardView("sender"));
+
+async function keepCardsLocally(messageIds, why) {
+  const idSet = new Set(messageIds);
+  for (const id of idSet) {
+    const idx = allCards.findIndex((c) => c.messageId === id);
+    if (idx < 0) continue;
+    allCards[idx] = {
+      ...allCards[idx],
+      category: "Other",
+      action: "keep",
+      whySignals: [why || "User kept — trained as not-delete"],
+    };
+  }
+  renderBoard(allCards);
+}
+
+async function recordGroupFeedback(cards, vote, correctedCategory, correctedAction) {
+  for (const card of cards) {
+    try {
+      await api("/api/feedback", {
+        method: "POST",
+        body: JSON.stringify({
+          messageId: card.messageId,
+          sender: card.from,
+          originalCategory: card.category,
+          originalAction: card.action,
+          correctedCategory,
+          correctedAction,
+          important: Boolean(card.important),
+          vote,
+        }),
+      });
+    } catch {
+      // continue other cards
+    }
+  }
+}
+
+boardSender?.addEventListener("click", async (e) => {
+  const groupEl = e.target.closest?.(".sender-group");
+  if (!groupEl) return;
+  const groupKey = groupEl.dataset.groupKey;
+  const tabCards = allCards.filter(
+    (c) => (c.gmailTab || "Primary") === activeBoardTab,
+  );
+  const groups = clusterCardsBySender(tabCards);
+  const group = groups.find((g) => g.key === groupKey);
+  if (!group) return;
+
+  if (e.target.closest?.("[data-group-expand]")) {
+    if (expandedGroupKeys.has(groupKey)) expandedGroupKeys.delete(groupKey);
+    else expandedGroupKeys.add(groupKey);
+    renderBoard(allCards);
+    return;
+  }
+
+  if (e.target.closest?.("[data-group-unsub]")) {
+    const url = group.listUnsubscribeUrl;
+    if (!url) {
+      showToast("No unsubscribe URL on this group.", "warn");
+      return;
+    }
+    try {
+      await navigator.clipboard?.writeText(url);
+      showToast("Unsubscribe URL copied — opening in a new tab.", "ok");
+    } catch {
+      showToast("Opening unsubscribe URL (copy failed).", "warn");
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+    append("system", `Unsubscribe link (manual): ${url}`);
+    return;
+  }
+
+  if (e.target.closest?.("[data-group-keep]")) {
+    if (actionInFlight) return;
+    actionInFlight = true;
+    try {
+      let lastCards = null;
+      for (const card of group.cards) {
+        const result = await api("/api/mail/keep", {
+          method: "POST",
+          body: JSON.stringify({
+            messageId: card.messageId,
+            sender: card.from,
+            subject: card.subject,
+            originalCategory: card.category,
+            originalAction: card.action,
+          }),
+        });
+        if (Array.isArray(result.cards)) lastCards = result.cards;
+      }
+      if (lastCards) applyServerCards(lastCards);
+      else await keepCardsLocally(
+        group.cards.map((c) => c.messageId),
+        "Group keep-all — trained as not-delete",
+      );
+      showToast(`Kept all ${group.cards.length} from ${group.displayName} (${group.subtype}).`, "ok");
+    } catch (err) {
+      showToast(String(err.message || err), "err");
+    } finally {
+      actionInFlight = false;
+    }
+    return;
+  }
+
+  if (e.target.closest?.("[data-group-delete]")) {
+    if (actionInFlight) return;
+    if (!allowWriteActions) {
+      showToast(
+        "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.",
+        "err",
+      );
+      return;
+    }
+    openDeleteConfirm(
+      group.cards.map((c) => ({
+        messageId: c.messageId,
+        sender: c.from,
+        subject: c.subject,
+      })),
+    );
+    return;
+  }
+
+  const voteBtn = e.target.closest?.("[data-group-vote]");
+  if (voteBtn) {
+    if (actionInFlight) return;
+    const vote = voteBtn.dataset.groupVote;
+    actionInFlight = true;
+    try {
+      if (vote === "up") {
+        await recordGroupFeedback(group.cards, "up", "Other", "keep");
+        showToast(`Thumbs up for ${group.displayName} / ${group.subtype}.`, "ok");
+      } else {
+        await recordGroupFeedback(group.cards, "down", "Delete", "delete");
+        showToast(
+          `Thumbs down — training delete preference for ${group.displayName} / ${group.subtype}.`,
+          "ok",
+        );
+      }
+      // Refresh from last feedback response board if available via re-render.
+      renderBoard(allCards);
+    } catch (err) {
+      showToast(String(err.message || err), "err");
+    } finally {
+      actionInFlight = false;
+    }
+  }
 });
 
 testGmailBtn.addEventListener("click", async () => {

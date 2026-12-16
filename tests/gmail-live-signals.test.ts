@@ -7,6 +7,7 @@ import { createMailActions } from "../src/mail/actions.js";
 import { createMailServices } from "../src/mail/index.js";
 import {
   displayGmailLabels,
+  extractListUnsubscribeUrl,
   gmailTabFromLabels,
   parseListUnsubscribeHeader,
 } from "../src/mail/gmail-labels.js";
@@ -31,6 +32,11 @@ describe("gmail live classification signals", () => {
     );
     expect(parseListUnsubscribeHeader("")).toBe(false);
     expect(parseListUnsubscribeHeader(undefined)).toBe(false);
+    expect(
+      extractListUnsubscribeUrl(
+        "<mailto:unsub@example.com>, <https://example.com/unsub?u=1>",
+      ),
+    ).toBe("https://example.com/unsub?u=1");
   });
 
   it("leans delete on Promotions/Social with unsubscribe, protects Primary", () => {

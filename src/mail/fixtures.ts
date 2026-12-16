@@ -14,11 +14,12 @@ import type {
  * Bump when the fixture set changes so persisted boards from older sample
  * sets are discarded on load.
  */
-export const FIXTURE_SET_VERSION = "fixtures-v4-primary-promo-31";
+export const FIXTURE_SET_VERSION = "fixtures-v5-sender-groups-37";
 
 /**
- * ~30 diverse fake messages for fixture mode / board demos.
+ * ~37 diverse fake messages for fixture mode / board demos.
  * All addresses use example.com / example.org / example.net.
+ * Includes Amazon-like order vs message clusters for By-sender demos.
  */
 const FIXTURES: MessageDetail[] = [
   // --- Personal / actionable ---
@@ -406,9 +407,86 @@ const FIXTURES: MessageDetail[] = [
     labels: ["INBOX", "CATEGORY_PERSONAL", "UNREAD"],
     unread: true,
     hasListUnsubscribe: true,
+    listUnsubscribeUrl: "https://unsub.vessi.example.com/u/abc",
     gmailTab: "Primary",
     bodyText:
       "Last hours to shop Stormburst from $109. List-Unsubscribe present. Marketing blast.",
+  },
+
+  // --- Amazon-like: same sender brand, Orders vs Messages subtypes ---
+  {
+    id: "msg_fixture_032",
+    mailbox: "gmail",
+    from: "Amazon.com <auto-confirm@amazon.example.com>",
+    to: ["you@example.com"],
+    subject: "Your order #112-4455667-8899001",
+    receivedAt: "2026-03-07T09:00:00.000Z",
+    snippet: "Thanks for your order. We will email when it ships.",
+    labels: ["INBOX", "CATEGORY_UPDATES"],
+    unread: true,
+    bodyText: "Thanks for your order #112-4455667-8899001. Preparing your order.",
+  },
+  {
+    id: "msg_fixture_033",
+    mailbox: "gmail",
+    from: "Amazon.com <auto-confirm@amazon.example.com>",
+    to: ["you@example.com"],
+    subject: "Ordered: USB-C hub",
+    receivedAt: "2026-03-06T15:20:00.000Z",
+    snippet: "Your order of USB-C hub has been placed.",
+    labels: ["INBOX", "CATEGORY_UPDATES"],
+    unread: false,
+    bodyText: "Your order of USB-C hub has been placed. Order confirmation.",
+  },
+  {
+    id: "msg_fixture_034",
+    mailbox: "gmail",
+    from: "Amazon.com <shipment-tracking@amazon.example.com>",
+    to: ["you@example.com"],
+    subject: "Your package was delivered",
+    receivedAt: "2026-03-05T18:40:00.000Z",
+    snippet: "Delivered today. Track your package for details.",
+    labels: ["INBOX", "CATEGORY_UPDATES"],
+    unread: false,
+    bodyText: "Your package was delivered today at 2:14pm. Tracking available.",
+  },
+  {
+    id: "msg_fixture_035",
+    mailbox: "gmail",
+    from: "Amazon.com <order-update@amazon.example.com>",
+    to: ["you@example.com"],
+    subject: "Your Amazon.com order has shipped",
+    receivedAt: "2026-03-04T11:05:00.000Z",
+    snippet: "Shipped via UPS. Tracking number enclosed.",
+    labels: ["INBOX", "CATEGORY_UPDATES"],
+    unread: false,
+    bodyText: "Your Amazon.com order has shipped. Tracking number enclosed.",
+  },
+  {
+    id: "msg_fixture_036",
+    mailbox: "gmail",
+    from: "Amazon.com <store-news@amazon.example.com>",
+    to: ["you@example.com"],
+    subject: "Deals for you — flash sale ends tonight",
+    receivedAt: "2026-03-03T08:00:00.000Z",
+    snippet: "Flash sale ends tonight. Shop now. Unsubscribe anytime.",
+    labels: ["INBOX", "CATEGORY_PROMOTIONS"],
+    unread: true,
+    hasListUnsubscribe: true,
+    listUnsubscribeUrl: "https://www.amazon.example.com/gp/unsubscribe?u=demo",
+    bodyText: "Flash sale ends tonight. Marketing blast with List-Unsubscribe.",
+  },
+  {
+    id: "msg_fixture_037",
+    mailbox: "gmail",
+    from: "Amazon.com <account-update@amazon.example.com>",
+    to: ["you@example.com"],
+    subject: "New sign-in to your Amazon account",
+    receivedAt: "2026-03-02T22:10:00.000Z",
+    snippet: "We noticed a new sign-in. If this was you, no action needed.",
+    labels: ["INBOX", "CATEGORY_UPDATES"],
+    unread: true,
+    bodyText: "Account security message — not an order or promo.",
   },
 ];
 
@@ -456,6 +534,12 @@ const FIXTURE_TAB_BY_ID: Record<string, GmailTab> = {
   msg_fixture_029: "Primary",
   msg_fixture_030: "Updates",
   msg_fixture_031: "Primary",
+  msg_fixture_032: "Updates",
+  msg_fixture_033: "Updates",
+  msg_fixture_034: "Updates",
+  msg_fixture_035: "Updates",
+  msg_fixture_036: "Promotions",
+  msg_fixture_037: "Updates",
 };
 
 function ensureCategoryLabel(labels: string[], tab: GmailTab): string[] {
@@ -482,7 +566,18 @@ function toSummary(m: MessageDetail): MessageSummary {
   const hasListUnsubscribe =
     summary.hasListUnsubscribe ??
     /unsubscribe/i.test(`${summary.subject} ${summary.snippet} ${m.bodyText}`);
-  return { ...summary, labels, gmailTab, hasListUnsubscribe };
+  const listUnsubscribeUrl =
+    summary.listUnsubscribeUrl ??
+    (hasListUnsubscribe
+      ? `https://unsub.example.com/${encodeURIComponent(m.id)}`
+      : null);
+  return {
+    ...summary,
+    labels,
+    gmailTab,
+    hasListUnsubscribe,
+    listUnsubscribeUrl,
+  };
 }
 
 /** Deterministic junk signals (fixture + live heuristic). LLM never invents deletes. */
