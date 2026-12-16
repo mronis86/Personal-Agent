@@ -242,10 +242,25 @@ function applyBoardFromResult(result) {
     const fetched =
       result.messages?.length ??
       result.fetchedCount ??
+      result.summary?.fetchedCount ??
       result.cards.length;
     if (lastStatus) {
       lastStatus.fetchedCount = fetched;
       statusEl.textContent = formatStatusLine(lastStatus, fetched);
+    }
+    // Successful live fetch ⇒ treat Gmail as working (no more "not tested").
+    if (
+      lastStatus &&
+      lastStatus.mailMode === "live" &&
+      fetched > 0 &&
+      (!lastConn || lastConn.ok !== false)
+    ) {
+      setConnStatus({
+        ok: true,
+        inboxCount: fetched,
+        source: "fetch",
+        testedAt: new Date().toISOString(),
+      });
     }
   }
 }
@@ -373,19 +388,65 @@ function applyScopeDefaults(s) {
   syncScopeButtons();
 }
 
+function syncTestGmailButton() {
+  if (!testGmailBtn) return;
+  const liveOk =
+    lastStatus?.mailMode === "live" &&
+    lastConn?.ok === true &&
+    (lastConn.source === "fetch" || lastConn.source === "test" || lastConn.inboxCount != null);
+  const redundant =
+    liveOk ||
+    (lastStatus?.mailMode === "live" &&
+      lastConn?.ok === true &&
+      (Number(lastStatus.fetchedCount) > 0 || Number(lastConn.inboxCount) > 0));
+  testGmailBtn.classList.toggle("is-redundant", Boolean(redundant));
+  testGmailBtn.hidden = Boolean(redundant);
+  testGmailBtn.disabled = false;
+  testGmailBtn.title =
+    lastStatus?.mailMode === "fixture"
+      ? "Fixture mode: simulated connection test"
+      : lastStatus?.gmailConfigured
+        ? redundant
+          ? "Live fetch already succeeded — connection looks fine"
+          : "IMAP read-only login check"
+        : "Set GMAIL_USER and GMAIL_APP_PASSWORD in .env first";
+}
+
 function setConnStatus(result) {
   lastConn = result;
   if (!result) {
-    connStatusEl.textContent = lastStatus?.gmailConfigured
-      ? "Gmail: configured · not tested"
-      : lastStatus?.mailMode === "fixture"
-        ? "Gmail: fixture mode"
-        : "Gmail: not configured";
-    connStatusEl.className = "conn-status";
+    const liveWithMail =
+      lastStatus?.mailMode === "live" &&
+      lastStatus?.gmailConfigured &&
+      Number(lastStatus.fetchedCount) > 0;
+    if (liveWithMail) {
+      // Prefer not to nag "not tested" when the board already has live mail.
+      connStatusEl.textContent = `Gmail: live · ${lastStatus.fetchedCount} on board`;
+      connStatusEl.className = "conn-status ok";
+      lastConn = {
+        ok: true,
+        inboxCount: lastStatus.fetchedCount,
+        source: "fetch",
+      };
+    } else if (lastStatus?.mailMode === "fixture") {
+      connStatusEl.textContent = "Gmail: fixture mode";
+      connStatusEl.className = "conn-status";
+    } else if (lastStatus?.gmailConfigured) {
+      connStatusEl.textContent = "Gmail: configured · not tested";
+      connStatusEl.className = "conn-status";
+    } else {
+      connStatusEl.textContent = "Gmail: not configured";
+      connStatusEl.className = "conn-status";
+    }
+    syncTestGmailButton();
     return;
   }
   if (result.ok) {
-    connStatusEl.textContent = `Gmail: connected · inbox ${result.inboxCount ?? "?"}`;
+    const n = result.inboxCount ?? "?";
+    connStatusEl.textContent =
+      result.source === "fetch"
+        ? `Gmail: ok · fetched ${n}`
+        : `Gmail: connected · inbox ${n}`;
     connStatusEl.className = "conn-status ok";
   } else {
     connStatusEl.textContent = `Gmail: ${result.errorCode || "error"} — ${
@@ -393,6 +454,7 @@ function setConnStatus(result) {
     }`;
     connStatusEl.className = "conn-status bad";
   }
+  syncTestGmailButton();
 }
 
 async function refreshStatus(fetchedOverride) {
@@ -406,13 +468,6 @@ async function refreshStatus(fetchedOverride) {
     allowWriteActions: s.allowWriteActions,
     writeDryRun: s.writeDryRun,
   });
-  testGmailBtn.disabled = false;
-  testGmailBtn.title =
-    s.mailMode === "fixture"
-      ? "Fixture mode: simulated connection test"
-      : s.gmailConfigured
-        ? "IMAP read-only login check"
-        : "Set GMAIL_USER and GMAIL_APP_PASSWORD in .env first";
   if (s.lastConnectionTest) setConnStatus(s.lastConnectionTest);
   else setConnStatus(null);
 }
@@ -505,7 +560,10 @@ loginForm.addEventListener("submit", async (e) => {
     await refreshStatus();
     await loadPersistedBoard();
     await loadLatestDigest();
-    append("system", "Unlocked. Use Test Gmail, Triage (Primary by default), or Digest. Cards fill the board; Latest digest shows below the toolbar.");
+    append(
+      "system",
+      "Unlocked. Triage fetches headers (default Limit/Fetch 200 for Sender Search). Switch Board mode to Sender Search for a collapsed sender list. Deletes stay Trash-only.",
+    );
   } catch (err) {
     loginError.hidden = false;
     loginError.textContent = String(err.message || err);
@@ -766,43 +824,82 @@ function classifySubtypeClient(card) {
   return "Other";
 }
 
-function clusterCardsBySender(cards) {
+const SUBTYPE_ORDER = [
+  "Orders",
+  "Shipping",
+  "Receipts",
+  "Promo/Marketing",
+  "Other",
+];
+
+/** Collapsed Sender Search rows: one per sender, subtypes nested on expand. */
+function rollupCardsBySender(cards) {
   const map = new Map();
   for (const card of cards) {
     const parsed = parseSenderClient(card.from);
     const subtype = classifySubtypeClient(card);
-    const groupKey = `${parsed.key}|${subtype}`;
-    let g = map.get(groupKey);
+    let g = map.get(parsed.key);
     if (!g) {
       g = {
-        key: groupKey,
+        key: parsed.key,
         displayName: parsed.displayName,
         domain: parsed.domain,
-        subtype,
         cards: [],
-        sampleSubjects: [],
         hasListUnsubscribe: false,
         listUnsubscribeUrl: null,
         deleteCount: 0,
+        subtypes: new Map(),
       };
-      map.set(groupKey, g);
+      map.set(parsed.key, g);
     }
     g.cards.push(card);
-    const subj = (card.subject || "(no subject)").trim();
-    if (subj && !g.sampleSubjects.includes(subj) && g.sampleSubjects.length < 3) {
-      g.sampleSubjects.push(subj);
-    }
     if (card.hasListUnsubscribe) g.hasListUnsubscribe = true;
     if (!g.listUnsubscribeUrl && card.listUnsubscribeUrl) {
       g.listUnsubscribeUrl = card.listUnsubscribeUrl;
     }
     if (isDeleteCard(card)) g.deleteCount += 1;
+    let sub = g.subtypes.get(subtype);
+    if (!sub) {
+      sub = { subtype, cards: [], subjects: [] };
+      g.subtypes.set(subtype, sub);
+    }
+    sub.cards.push(card);
+    const subj = (card.subject || "(no subject)").trim();
+    if (subj) sub.subjects.push(subj);
   }
-  return [...map.values()].sort((a, b) => {
-    const an = `${a.displayName}\0${a.subtype}`.toLowerCase();
-    const bn = `${b.displayName}\0${b.subtype}`.toLowerCase();
-    return an.localeCompare(bn) || b.cards.length - a.cards.length;
-  });
+  return [...map.values()]
+    .map((g) => ({
+      ...g,
+      subtypes: SUBTYPE_ORDER.filter((s) => g.subtypes.has(s)).map((s) =>
+        g.subtypes.get(s),
+      ),
+    }))
+    .sort((a, b) => {
+      const byName = a.displayName
+        .toLowerCase()
+        .localeCompare(b.displayName.toLowerCase());
+      return byName || b.cards.length - a.cards.length;
+    });
+}
+
+/** @deprecated alias kept for tests / older call sites */
+function clusterCardsBySender(cards) {
+  return rollupCardsBySender(cards);
+}
+
+function currentFetchLimitLabel() {
+  const n = Math.max(
+    1,
+    Math.min(500, Number(mailFetchLimitEl?.value) || 200),
+  );
+  return n;
+}
+
+function ensureSenderSearchFetchLimit() {
+  const n = Number(mailFetchLimitEl?.value);
+  if (!Number.isFinite(n) || n < 200) {
+    mailFetchLimitEl.value = "200";
+  }
 }
 
 function syncBoardViewUi() {
@@ -825,6 +922,7 @@ function syncBoardViewUi() {
 function setBoardView(view) {
   boardView = view === "sender" ? "sender" : "columns";
   localStorage.setItem("boardView", boardView);
+  if (boardView === "sender") ensureSenderSearchFetchLimit();
   syncBoardViewUi();
   renderBoard(allCards);
 }
@@ -849,68 +947,89 @@ function createSenderGroupElement(group) {
       : `<span class="badge badge-gmail badge-unsub" title="List-Unsubscribe present (no URL)">Unsub</span>`
     : "";
 
+  const subtypeBits = group.subtypes
+    .map(
+      (s) =>
+        `<span class="badge-subtype" title="${escapeHtml(s.subtype)}">${escapeHtml(
+          s.subtype,
+        )} ${s.cards.length}</span>`,
+    )
+    .join("");
+
+  const expandBlocks = group.subtypes
+    .map((s) => {
+      const showSubtype = group.subtypes.length > 1;
+      const subjects = s.subjects
+        .map((subj) => `<li>${escapeHtml(subj)}</li>`)
+        .join("");
+      return `<div class="sender-subtype-block">
+        ${
+          showSubtype
+            ? `<div class="sender-subtype-label">${escapeHtml(s.subtype)} · ${
+                s.cards.length
+              }</div>`
+            : ""
+        }
+        <ul class="sender-subject-list">${subjects}</ul>
+      </div>`;
+    })
+    .join("");
+
   el.innerHTML = `
     <div class="sender-group-head">
-      <div style="min-width:0;">
-        <div class="sender-group-title">${escapeHtml(group.displayName)}</div>
-        <div class="sender-group-meta">
-          <span class="badge-subtype">${escapeHtml(group.subtype)}</span>
+      <div class="sender-group-title-row" data-group-expand role="button" tabindex="0" aria-expanded="${
+        expanded ? "true" : "false"
+      }">
+        <span class="sender-group-chevron" aria-hidden="true">${
+          expanded ? "▾" : "▸"
+        }</span>
+        <span class="sender-group-title" title="${escapeHtml(
+          group.displayName,
+        )}">${escapeHtml(group.displayName)}</span>
+        <span class="sender-group-meta">
           <span class="badge-count">${n} email${n === 1 ? "" : "s"}</span>
-          <span class="badge-count" title="domain">${escapeHtml(group.domain)}</span>
+          ${subtypeBits}
           ${
             group.deleteCount
               ? `<span class="badge badge-action-delete">${group.deleteCount} suggested delete</span>`
               : ""
           }
-        </div>
-        <ul class="sender-group-samples">
-          ${group.sampleSubjects
-            .map((s) => `<li>${escapeHtml(s)}</li>`)
-            .join("")}
-        </ul>
+        </span>
       </div>
       <div class="sender-group-actions">
-        <button type="button" class="secondary" data-group-expand>${
-          expanded ? "Collapse" : "Expand"
-        }</button>
-        <button type="button" class="secondary" data-group-keep>Keep all</button>
         <button type="button" class="danger" data-group-delete ${
           allowWriteActions ? "" : "disabled"
         } title="${escapeHtml(writeTip)}">Delete all ${n}</button>
         ${unsubHtml}
-        <button type="button" class="thumb-btn" data-group-vote="up" title="Train: keep this sender/subtype">Thumbs up</button>
-        <button type="button" class="thumb-btn" data-group-vote="down" title="Train: prefer delete for this sender/subtype">Thumbs down</button>
+        <button type="button" class="secondary" data-group-keep>Keep all</button>
+        <button type="button" class="thumb-btn" data-group-vote="up" title="Train: keep this sender">Thumbs up</button>
+        <button type="button" class="thumb-btn" data-group-vote="down" title="Train: prefer delete for this sender">Thumbs down</button>
       </div>
     </div>
-    <div class="sender-group-expand" ${expanded ? "" : "hidden"}></div>
+    <div class="sender-group-expand" ${expanded ? "" : "hidden"}>${
+      expanded ? expandBlocks : ""
+    }</div>
   `;
-
-  if (expanded) {
-    const expandHost = el.querySelector(".sender-group-expand");
-    for (const card of group.cards) {
-      expandHost.appendChild(createCardElement(card));
-    }
-  }
   return el;
 }
 
 function renderSenderBoard(tabCards) {
   if (!senderGroupList) return;
-  const groups = clusterCardsBySender(tabCards);
+  const groups = rollupCardsBySender(tabCards);
   senderGroupList.textContent = "";
+  const fetchLim = currentFetchLimitLabel();
   if (senderGroupSummary) {
-    senderGroupSummary.hidden = groups.length === 0;
-    const senders = new Set(groups.map((g) => `${g.displayName}|${g.domain}`));
+    senderGroupSummary.hidden = false;
     senderGroupSummary.textContent = groups.length
-      ? `${groups.length} group${groups.length === 1 ? "" : "s"} · ${senders.size} sender${
-          senders.size === 1 ? "" : "s"
-        }`
-      : "";
+      ? `${groups.length} sender${groups.length === 1 ? "" : "s"} · ${
+          tabCards.length
+        } email${tabCards.length === 1 ? "" : "s"} in ${activeBoardTab} · fetch limit ${fetchLim}`
+      : `No emails in ${activeBoardTab} · fetch limit ${fetchLim}`;
   }
   if (!groups.length) {
     const empty = document.createElement("div");
     empty.className = "empty-column";
-    empty.textContent = "No emails in this tab";
+    empty.textContent = `No emails in this tab — Triage with Limit ${fetchLim} (headers only for Sender Search)`;
     senderGroupList.appendChild(empty);
     return;
   }
@@ -1351,7 +1470,7 @@ boardSender?.addEventListener("click", async (e) => {
   const tabCards = allCards.filter(
     (c) => (c.gmailTab || "Primary") === activeBoardTab,
   );
-  const groups = clusterCardsBySender(tabCards);
+  const groups = rollupCardsBySender(tabCards);
   const group = groups.find((g) => g.key === groupKey);
   if (!group) return;
 
@@ -1402,7 +1521,7 @@ boardSender?.addEventListener("click", async (e) => {
         group.cards.map((c) => c.messageId),
         "Group keep-all — trained as not-delete",
       );
-      showToast(`Kept all ${group.cards.length} from ${group.displayName} (${group.subtype}).`, "ok");
+      showToast(`Kept all ${group.cards.length} from ${group.displayName}.`, "ok");
     } catch (err) {
       showToast(String(err.message || err), "err");
     } finally {
@@ -1438,11 +1557,11 @@ boardSender?.addEventListener("click", async (e) => {
     try {
       if (vote === "up") {
         await recordGroupFeedback(group.cards, "up", "Other", "keep");
-        showToast(`Thumbs up for ${group.displayName} / ${group.subtype}.`, "ok");
+        showToast(`Thumbs up for ${group.displayName}.`, "ok");
       } else {
         await recordGroupFeedback(group.cards, "down", "Delete", "delete");
         showToast(
-          `Thumbs down — training delete preference for ${group.displayName} / ${group.subtype}.`,
+          `Thumbs down — training delete preference for ${group.displayName}.`,
           "ok",
         );
       }
@@ -1501,7 +1620,7 @@ triageBtn.addEventListener("click", async () => {
     "system",
     scope.scope === "all"
       ? `Scanning all Gmail tabs (last ${scope.lookbackDays}d, limited per tab)…`
-      : `Triaging Gmail ${scope.scope} (last ${scope.lookbackDays}d, limit ${scope.limit})…`,
+      : `Triaging Gmail ${scope.scope} (last ${scope.lookbackDays}d, fetch ${scope.limit} headers)…`,
   );
   await runAsyncTask({
     button: triageBtn,
