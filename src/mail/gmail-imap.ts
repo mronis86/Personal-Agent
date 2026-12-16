@@ -270,12 +270,30 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
     return [map[scope]];
   }
 
+  /**
+   * Newest-first page of UIDs. `offset` skips that many newest before taking
+   * `limit` (so offset=200, limit=200 loads the next older batch of 200).
+   */
+  function pageUidsAscending(
+    uidsAsc: number[],
+    limit: number,
+    offset: number,
+  ): number[] {
+    const lim = Math.max(1, limit);
+    const off = Math.max(0, offset);
+    const window = uidsAsc.slice(-(lim + off));
+    if (off === 0) return window.slice(-lim);
+    const end = Math.max(0, window.length - off);
+    return window.slice(Math.max(0, end - lim), end);
+  }
+
   async function searchTabUids(
     client: ImapFlow,
     tab: GmailTab,
     lookbackDays: number,
     limit: number,
     query?: string,
+    offset = 0,
   ): Promise<number[]> {
     const since = lookbackSince(lookbackDays);
     try {
@@ -290,14 +308,15 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
         { uid: true },
       );
       const uids = (found || []).map(Number).sort((a, b) => a - b);
-      return uids.slice(-limit);
+      return pageUidsAscending(uids, limit, offset);
     } catch (err) {
       log.warn("X-GM-RAW tab search failed; falling back to SINCE", {
         tab,
         error: String(err),
       });
       const found = await client.search({ since }, { uid: true });
-      return (found || []).map(Number).sort((a, b) => a - b).slice(-limit);
+      const uids = (found || []).map(Number).sort((a, b) => a - b);
+      return pageUidsAscending(uids, limit, offset);
     }
   }
 
@@ -431,6 +450,8 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
         mailPerTabLimit: config.MAIL_PER_TAB_LIMIT,
       });
 
+      const offset = Math.max(0, Number(input.offset) || 0);
+
       return withInboxReadOnly(async (client) => {
         const uidTab = new Map<number, GmailTab>();
         for (const tab of tabs) {
@@ -440,6 +461,7 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
             lookbackDays,
             perTabLimit,
             input.query,
+            offset,
           );
           for (const uid of uids) {
             // First tab wins if a message somehow matches multiple searches.

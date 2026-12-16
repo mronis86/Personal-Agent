@@ -724,6 +724,16 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
   flex-direction: column;
   gap: 0.5rem;
 }
+.sender-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+.sender-batch-status {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
 .sender-group-list {
   flex: 1;
   min-height: 0;
@@ -737,6 +747,10 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 0.55rem 0.75rem;
+}
+.sender-group-low {
+  opacity: 0.88;
+  border-style: dashed;
 }
 .sender-group-head {
   display: flex;

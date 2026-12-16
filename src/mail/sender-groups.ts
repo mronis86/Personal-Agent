@@ -3,11 +3,12 @@
  *
  * Heuristics (deterministic, documented for PR / operators):
  *
- * **Sender key** — normalize display name (lowercased, trimmed) + email domain.
- * Same brand with different local-parts (auto-confirm@, order-update@) still
- * clusters when the display name or registrable domain matches.
+ * **Sender key** — normalize display name (brand token) + registrable domain so
+ * Credit Karma / creditkarma.com / email.creditkarma.com variants merge into one
+ * top-level group. Shared hosts (gmail.com, …) stay keyed by display name so
+ * people do not collapse together.
  *
- * **Subtype** (first match wins):
+ * **Subtype** (first match wins, nested under the sender on expand):
  * 1. Shipping — shipped / tracking / out for delivery / delivered / package.
  * 2. Receipts — receipt / invoice / payment received / "your receipt" / purchase
  *    labels (CATEGORY_PURCHASES). Checked before Orders so "receipt for order #…"
@@ -16,6 +17,10 @@
  * 4. Promo/Marketing — List-Unsubscribe + sale/deal language, or bulk sender +
  *    promo language, or Gmail Promotions tab with marketing cues.
  * 5. Other — everything else (account messages, support, personal, etc.).
+ *
+ * **Cleanup ranking** — Sender Search prioritizes bulk/promo candidates
+ * (high count, List-Unsubscribe, Promo subtype, suggested-delete). Low-volume
+ * singletons collapse under an "Other / low volume" bucket.
  *
  * Grouping runs on header-level fields only (from, subject, snippet, labels,
  * hasListUnsubscribe). No LLM required.
@@ -41,11 +46,108 @@ export const SENDER_SUBTYPES: SenderSubtype[] = [
   "Other",
 ];
 
+/** Synthetic rollup key for deprioritized singletons. */
+export const LOW_VOLUME_BUCKET_KEY = "__other_low_volume__";
+export const LOW_VOLUME_BUCKET_LABEL = "Other / low volume";
+
+/** Personal / webmail hosts — do not merge different people by domain alone. */
+const SHARED_MAIL_HOSTS = new Set([
+  "gmail.com",
+  "googlemail.com",
+  "yahoo.com",
+  "ymail.com",
+  "outlook.com",
+  "hotmail.com",
+  "live.com",
+  "msn.com",
+  "icloud.com",
+  "me.com",
+  "mac.com",
+  "aol.com",
+  "proton.me",
+  "protonmail.com",
+  "pm.me",
+  "hey.com",
+  "fastmail.com",
+]);
+
+/** Common multi-part public suffixes (keep small; enough for brand domains). */
+const MULTI_PART_TLDS = new Set([
+  "co.uk",
+  "org.uk",
+  "ac.uk",
+  "gov.uk",
+  "com.au",
+  "net.au",
+  "co.nz",
+  "co.jp",
+  "com.br",
+  "co.in",
+]);
+
+/** Leftmost labels commonly used by ESP / marketing senders. */
+const MARKETING_LABELS = new Set([
+  "email",
+  "mail",
+  "e",
+  "m",
+  "go",
+  "click",
+  "news",
+  "newsletter",
+  "updates",
+  "info",
+  "notify",
+  "notification",
+  "notifications",
+  "marketing",
+  "promo",
+  "offers",
+  "hello",
+  "team",
+  "noreply",
+  "no-reply",
+  "support",
+  "help",
+  "billing",
+  "account",
+  "store",
+  "shop",
+  "md",
+  "em",
+  "nl",
+  "list",
+  "lists",
+  "send",
+  "sender",
+  "smtp",
+  "bounce",
+]);
+
+/** Reserve brand.example.com (and friends) for fixtures / docs. */
+const EXAMPLE_ROOTS = new Set(["example.com", "example.org", "example.net"]);
+
+const ORDER_RE =
+  /\b(order\s*#?\s*\d+|your order|ordered|order confirmation|preparing your order|order (?:has been )?placed|thanks for (?:your )?order)\b/i;
+
+const SHIPPING_RE =
+  /\b(shipped|shipping|out for delivery|delivered|tracking|track your package|package (?:was )?delivered|on the way|in transit)\b/i;
+
+const RECEIPT_RE =
+  /\b(receipt|invoice|payment (?:of|received)|your receipt|paid|billing statement|purchase confirmation)\b/i;
+
+const PROMO_RE =
+  /(sale|% off|\$\d+|last hours?|last chance|shop now|free shipping|deal|flash|coupon|promo|ends tonight|from \$\d+)/i;
+
+const BULK_SENDER_RE =
+  /(noreply|no-reply|no_reply|donotreply|do-not-reply|newsletter|digest|notify|notifications?|marketing|promo|offers?|info@|information@|hello@|hi@|team@|news@|mailer|updates@|sales@)/i;
+
 export type ParsedSender = {
   displayName: string;
   email: string;
+  /** Registrable / brand domain (email.creditkarma.com → creditkarma.com) */
   domain: string;
-  /** Stable cluster key: `displayname|domain` */
+  /** Stable cluster key: `brand|registrableDomain` */
   key: string;
 };
 
@@ -78,20 +180,53 @@ export type SenderGroup = {
   deleteCount: number;
 };
 
-const ORDER_RE =
-  /\b(order\s*#?\s*\d+|your order|ordered|order confirmation|preparing your order|order (?:has been )?placed|thanks for (?:your )?order)\b/i;
+/**
+ * Strip marketing / ESP subdomains down to the registrable (brand) domain.
+ * email.creditkarma.com → creditkarma.com; mail.amazon.co.uk → amazon.co.uk.
+ * Preserves brand.example.com for fixtures.
+ */
+export function registrableDomain(domain: string): string {
+  const d = String(domain || "")
+    .toLowerCase()
+    .replace(/^\.+|\.+$/g, "")
+    .trim();
+  if (!d || d === "unknown") return "unknown";
+  let parts = d.split(".").filter(Boolean);
+  while (parts.length > 2 && MARKETING_LABELS.has(parts[0]!)) {
+    parts = parts.slice(1);
+  }
+  if (parts.length <= 2) return parts.join(".");
+  const last2 = parts.slice(-2).join(".");
+  if (MULTI_PART_TLDS.has(last2) || EXAMPLE_ROOTS.has(last2)) {
+    return parts.slice(-3).join(".");
+  }
+  return last2;
+}
 
-const SHIPPING_RE =
-  /\b(shipped|shipping|out for delivery|delivered|tracking|track your package|package (?:was )?delivered|on the way|in transit)\b/i;
+/** Alphanumeric brand token: "Credit Karma" → "creditkarma". */
+export function normalizeBrandToken(name: string): string {
+  return String(name || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "");
+}
 
-const RECEIPT_RE =
-  /\b(receipt|invoice|payment (?:of|received)|your receipt|paid|billing statement|purchase confirmation)\b/i;
+function domainBrandToken(domain: string): string {
+  const root = registrableDomain(domain);
+  if (root === "unknown") return "";
+  // Leftmost label of the registrable domain is the brand:
+  // creditkarma.com → creditkarma; amazon.co.uk → amazon; amazon.example.com → amazon
+  const labels = root.split(".").filter(Boolean);
+  return normalizeBrandToken(labels[0] || root);
+}
 
-const PROMO_RE =
-  /(sale|% off|\$\d+|last hours?|last chance|shop now|free shipping|deal|flash|coupon|promo|ends tonight|from \$\d+)/i;
-
-const BULK_SENDER_RE =
-  /(noreply|no-reply|no_reply|donotreply|do-not-reply|newsletter|digest|notify|notifications?|marketing|promo|offers?|info@|information@|hello@|hi@|team@|news@|mailer|updates@|sales@)/i;
+function brandsAlign(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.length >= 4 && b.length >= 4 && (a.includes(b) || b.includes(a))) {
+    return true;
+  }
+  return false;
+}
 
 export function parseSender(from: string): ParsedSender {
   const raw = (from || "").trim();
@@ -107,18 +242,42 @@ export function parseSender(from: string): ParsedSender {
   } else {
     displayName = raw;
   }
-  const domain = email.includes("@")
+  const rawDomain = email.includes("@")
     ? email.split("@").pop()!.toLowerCase()
     : "unknown";
-  const nameKey = (displayName || email.split("@")[0] || "unknown")
-    .toLowerCase()
-    .replace(/\s+/g, " ")
-    .trim();
+  const domain = registrableDomain(rawDomain);
+  const local = email.includes("@") ? email.split("@")[0]! : "";
+  const brandFromDomain = domainBrandToken(domain);
+  const brandFromName = normalizeBrandToken(
+    displayName || local || "unknown",
+  );
+
+  let clusterBrand = brandFromName || brandFromDomain || "unknown";
+  if (!SHARED_MAIL_HOSTS.has(domain)) {
+    // Company ESP domains: merge Credit Karma + creditkarma.com + subdomains.
+    if (
+      brandsAlign(brandFromName, brandFromDomain) ||
+      !displayName ||
+      BULK_SENDER_RE.test(from || "") ||
+      BULK_SENDER_RE.test(local)
+    ) {
+      clusterBrand = brandFromDomain || brandFromName || clusterBrand;
+    }
+  }
+
+  const prettyName =
+    displayName ||
+    (brandFromDomain
+      ? brandFromDomain.charAt(0).toUpperCase() + brandFromDomain.slice(1)
+      : "") ||
+    email ||
+    "(unknown)";
+
   return {
-    displayName: displayName || email || "(unknown)",
+    displayName: prettyName,
     email,
     domain,
-    key: `${nameKey}|${domain}`,
+    key: `${clusterBrand}|${domain}`,
   };
 }
 
@@ -158,8 +317,8 @@ function groupSortKey(g: SenderGroup): string {
 }
 
 /**
- * Cluster messages into sender × subtype groups.
- * Sample subjects: up to 3 unique subjects, newest-first if receivedAt exists.
+ * Cluster messages into sender × subtype groups (API / progress shape).
+ * Sample subjects: up to 3 unique subjects.
  */
 export function clusterBySender(
   messages: GroupableMessage[],
@@ -196,6 +355,12 @@ export function clusterBySender(
         deleteCount: 0,
       };
       map.set(groupKey, acc);
+    } else if (
+      parsed.displayName.length > acc.displayName.length &&
+      !parsed.displayName.includes("@")
+    ) {
+      // Prefer the nicer brand display name when variants merge.
+      acc.displayName = parsed.displayName;
     }
     acc.messageIds.push(m.id);
     const subj = (m.subject || "(no subject)").trim();
@@ -239,21 +404,27 @@ export function summarizeGroupCounts(groups: SenderGroup[]): {
   senderCount: number;
   bySubtype: Partial<Record<SenderSubtype, number>>;
 } {
-  const senders = new Set(groups.map((g) => `${g.displayName}|${g.domain}`));
+  // keys are brand|domain|subtype — strip subtype for unique senders
+  const senderKeys = new Set(
+    groups.map((g) => {
+      const parts = g.key.split("|");
+      return parts.length >= 2 ? `${parts[0]}|${parts[1]}` : g.key;
+    }),
+  );
   const bySubtype: Partial<Record<SenderSubtype, number>> = {};
   for (const g of groups) {
     bySubtype[g.subtype] = (bySubtype[g.subtype] || 0) + g.count;
   }
   return {
     groupCount: groups.length,
-    senderCount: senders.size,
+    senderCount: senderKeys.size,
     bySubtype,
   };
 }
 
 /**
- * UI rollup: one collapsed row per sender (display name + domain), with
- * subtype buckets nested underneath for expand. Subjects listed per subtype.
+ * UI rollup: one collapsed row per sender (brand + registrable domain), with
+ * subtype buckets nested underneath for expand. Ranked for cleanup focus.
  */
 export type SenderRollup = {
   key: string;
@@ -264,6 +435,10 @@ export type SenderRollup = {
   hasListUnsubscribe: boolean;
   listUnsubscribeUrl: string | null;
   deleteCount: number;
+  /** Higher = better bulk-cleanup candidate */
+  cleanupScore: number;
+  /** True when this is the synthetic low-volume bucket */
+  isLowVolumeBucket?: boolean;
   subtypes: Array<{
     subtype: SenderSubtype;
     count: number;
@@ -272,7 +447,47 @@ export type SenderRollup = {
   }>;
 };
 
-export function rollupBySender(messages: GroupableMessage[]): SenderRollup[] {
+export type RollupOptions = {
+  /** Collapse count===1 / low-score rows into one bucket (default true). */
+  bucketLowVolume?: boolean;
+  /** Minimum cleanup score to stay as a top-level row when count is 1. */
+  lowVolumeScoreFloor?: number;
+};
+
+export function scoreCleanupCandidate(input: {
+  count: number;
+  hasListUnsubscribe: boolean;
+  deleteCount: number;
+  promoCount: number;
+  bulkFrom?: boolean;
+}): number {
+  let score = 0;
+  score += Math.min(input.count, 40) * 10;
+  if (input.count >= 5) score += 35;
+  if (input.count >= 10) score += 45;
+  if (input.hasListUnsubscribe) score += 45;
+  score += input.promoCount * 28;
+  score += input.deleteCount * 22;
+  if (input.bulkFrom) score += 15;
+  // Deprioritize true singletons without marketing signals.
+  if (
+    input.count === 1 &&
+    !input.hasListUnsubscribe &&
+    input.promoCount === 0 &&
+    input.deleteCount === 0
+  ) {
+    score -= 60;
+  }
+  return score;
+}
+
+export function rollupBySender(
+  messages: GroupableMessage[],
+  opts?: RollupOptions,
+): SenderRollup[] {
+  const bucketLowVolume = opts?.bucketLowVolume !== false;
+  const lowVolumeScoreFloor = opts?.lowVolumeScoreFloor ?? 20;
+
   type SubAcc = {
     subtype: SenderSubtype;
     messageIds: string[];
@@ -286,6 +501,7 @@ export function rollupBySender(messages: GroupableMessage[]): SenderRollup[] {
     hasListUnsubscribe: boolean;
     listUnsubscribeUrl: string | null;
     deleteCount: number;
+    bulkFrom: boolean;
     subtypes: Map<SenderSubtype, SubAcc>;
   };
 
@@ -305,9 +521,15 @@ export function rollupBySender(messages: GroupableMessage[]): SenderRollup[] {
         hasListUnsubscribe: false,
         listUnsubscribeUrl: null,
         deleteCount: 0,
+        bulkFrom: false,
         subtypes: new Map(),
       };
       map.set(senderKey, acc);
+    } else if (
+      parsed.displayName.length > acc.displayName.length &&
+      !parsed.displayName.includes("@")
+    ) {
+      acc.displayName = parsed.displayName;
     }
     acc.messageIds.push(m.id);
     if (m.hasListUnsubscribe) acc.hasListUnsubscribe = true;
@@ -317,6 +539,7 @@ export function rollupBySender(messages: GroupableMessage[]): SenderRollup[] {
     if (m.category === "Delete" || m.action === "delete") {
       acc.deleteCount += 1;
     }
+    if (BULK_SENDER_RE.test(m.from || "")) acc.bulkFrom = true;
     let sub = acc.subtypes.get(subtype);
     if (!sub) {
       sub = { subtype, messageIds: [], subjects: [] };
@@ -335,35 +558,103 @@ export function rollupBySender(messages: GroupableMessage[]): SenderRollup[] {
     "Other",
   ];
 
-  return [...map.values()]
-    .map(
-      (acc): SenderRollup => ({
-        key: acc.key,
-        displayName: acc.displayName,
-        domain: acc.domain,
-        count: acc.messageIds.length,
-        messageIds: acc.messageIds,
-        hasListUnsubscribe: acc.hasListUnsubscribe,
-        listUnsubscribeUrl: acc.listUnsubscribeUrl,
-        deleteCount: acc.deleteCount,
-        subtypes: subtypeOrder
-          .filter((s) => acc.subtypes.has(s))
-          .map((s) => {
-            const sub = acc.subtypes.get(s)!;
-            return {
-              subtype: sub.subtype,
-              count: sub.messageIds.length,
-              subjects: sub.subjects,
-              messageIds: sub.messageIds,
-            };
-          }),
-      }),
-    )
-    .sort((a, b) => {
-      const byName = a.displayName
-        .toLowerCase()
-        .localeCompare(b.displayName.toLowerCase());
-      if (byName !== 0) return byName;
-      return b.count - a.count;
+  const toRollup = (acc: Acc): SenderRollup => {
+    const subtypes = subtypeOrder
+      .filter((s) => acc.subtypes.has(s))
+      .map((s) => {
+        const sub = acc.subtypes.get(s)!;
+        return {
+          subtype: sub.subtype,
+          count: sub.messageIds.length,
+          subjects: sub.subjects,
+          messageIds: sub.messageIds,
+        };
+      });
+    const promoCount =
+      subtypes.find((s) => s.subtype === "Promo/Marketing")?.count ?? 0;
+    const cleanupScore = scoreCleanupCandidate({
+      count: acc.messageIds.length,
+      hasListUnsubscribe: acc.hasListUnsubscribe,
+      deleteCount: acc.deleteCount,
+      promoCount,
+      bulkFrom: acc.bulkFrom,
     });
+    return {
+      key: acc.key,
+      displayName: acc.displayName,
+      domain: acc.domain,
+      count: acc.messageIds.length,
+      messageIds: acc.messageIds,
+      hasListUnsubscribe: acc.hasListUnsubscribe,
+      listUnsubscribeUrl: acc.listUnsubscribeUrl,
+      deleteCount: acc.deleteCount,
+      cleanupScore,
+      subtypes,
+    };
+  };
+
+  const rollups = [...map.values()].map(toRollup);
+
+  const featured: SenderRollup[] = [];
+  const low: SenderRollup[] = [];
+  for (const r of rollups) {
+    const isSingletonNoise =
+      bucketLowVolume &&
+      r.count === 1 &&
+      r.cleanupScore < lowVolumeScoreFloor;
+    if (isSingletonNoise) low.push(r);
+    else featured.push(r);
+  }
+
+  featured.sort((a, b) => {
+    if (b.cleanupScore !== a.cleanupScore) return b.cleanupScore - a.cleanupScore;
+    if (b.count !== a.count) return b.count - a.count;
+    return a.displayName.toLowerCase().localeCompare(b.displayName.toLowerCase());
+  });
+
+  if (low.length === 0) return featured;
+
+  // One collapsed bucket at the bottom for leftover singletons.
+  const bucketSubjects: string[] = [];
+  const bucketIds: string[] = [];
+  let bucketUnsub = false;
+  let bucketUnsubUrl: string | null = null;
+  let bucketDelete = 0;
+  for (const r of low) {
+    bucketIds.push(...r.messageIds);
+    bucketDelete += r.deleteCount;
+    if (r.hasListUnsubscribe) bucketUnsub = true;
+    if (!bucketUnsubUrl && r.listUnsubscribeUrl) {
+      bucketUnsubUrl = r.listUnsubscribeUrl;
+    }
+    for (const s of r.subtypes) {
+      for (const subj of s.subjects) {
+        if (bucketSubjects.length < 8) {
+          bucketSubjects.push(`${r.displayName}: ${subj}`);
+        }
+      }
+    }
+  }
+  featured.push({
+    key: LOW_VOLUME_BUCKET_KEY,
+    displayName: LOW_VOLUME_BUCKET_LABEL,
+    domain: "",
+    count: bucketIds.length,
+    messageIds: bucketIds,
+    hasListUnsubscribe: bucketUnsub,
+    listUnsubscribeUrl: bucketUnsubUrl,
+    deleteCount: bucketDelete,
+    cleanupScore: -1000,
+    isLowVolumeBucket: true,
+    subtypes: [
+      {
+        subtype: "Other",
+        count: bucketIds.length,
+        subjects: bucketSubjects,
+        messageIds: bucketIds,
+      },
+    ],
+  });
+
+  return featured;
 }

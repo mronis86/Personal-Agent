@@ -88,6 +88,11 @@ export type MailboxWriteOps = {
 export type ListInboxInput = {
   mailbox?: MailboxId;
   limit?: number;
+  /**
+   * Skip this many newest messages before taking `limit` (multi-batch
+   * "Load next N" for large unread piles). Newest-first paging.
+   */
+  offset?: number;
   query?: string;
   /** Override config lookback (days). */
   lookbackDays?: number;

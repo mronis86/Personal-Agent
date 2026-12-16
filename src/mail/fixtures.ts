@@ -614,14 +614,24 @@ export function createFixtureProvider(
     phase: mailbox === "gmail" ? "v1" : "experimental",
     async listMessages(input: ListInboxInput): Promise<MessageSummary[]> {
       // Fixture mode returns the full matching sample set for the selected tab(s).
+      // Optional offset/limit support multi-batch accumulate tests.
       const scope = input.scope ?? "primary";
       const wanted = scopeToTab(scope);
       // Fixture samples are small — only honor an explicit perTabLimit.
       const perTab = Math.max(1, input.perTabLimit ?? 1000);
+      const offset = Math.max(0, Number(input.offset) || 0);
       const all = messages
         .filter((m) => !trashed.has(m.id))
         .filter((m) => matches(m, input.query))
         .map(toSummary);
+
+      // Fixture samples stay complete by default (ignore tiny limits).
+      // Offset > 0 enables multi-batch accumulate tests.
+      const applyPage = (rows: MessageSummary[]) => {
+        if (offset <= 0) return rows;
+        const lim = Math.max(1, Number(input.limit) || rows.length);
+        return rows.slice(offset, offset + lim);
+      };
 
       if (wanted === "all") {
         const tabs: GmailTab[] = [
@@ -632,11 +642,15 @@ export function createFixtureProvider(
         ];
         const out: MessageSummary[] = [];
         for (const tab of tabs) {
-          out.push(...all.filter((m) => m.gmailTab === tab).slice(0, perTab));
+          out.push(
+            ...applyPage(
+              all.filter((m) => m.gmailTab === tab).slice(0, perTab),
+            ),
+          );
         }
         return out;
       }
-      return all.filter((m) => m.gmailTab === wanted);
+      return applyPage(all.filter((m) => m.gmailTab === wanted));
     },
     async getMessage(messageId: string): Promise<MessageDetail | null> {
       if (trashed.has(messageId)) return null;
