@@ -3,6 +3,7 @@ import type { AppConfig } from "../config.js";
 import { log } from "../logger.js";
 import { tabToGmrawCategory } from "./categories.js";
 import {
+  extractListUnsubscribeUrl,
   gmailTabFromLabels,
   parseListUnsubscribeHeader,
 } from "./gmail-labels.js";
@@ -306,9 +307,9 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
     const unread = !(msg.flags?.has("\\Seen") ?? false);
     const labels = labelsFromMsg(msg);
     const headers = headerMap(msg);
-    const hasListUnsubscribe = parseListUnsubscribeHeader(
-      headers.get("list-unsubscribe"),
-    );
+    const listUnsubRaw = headers.get("list-unsubscribe");
+    const hasListUnsubscribe = parseListUnsubscribeHeader(listUnsubRaw);
+    const listUnsubscribeUrl = extractListUnsubscribeUrl(listUnsubRaw);
     const gmailTab = forcedTab ?? gmailTabFromLabels(labels) ?? null;
 
     if (input.query) {
@@ -333,6 +334,7 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
       unread,
       gmailTab,
       hasListUnsubscribe,
+      listUnsubscribeUrl,
     };
   }
 

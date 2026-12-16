@@ -6,7 +6,7 @@ small batches, browser only on demand.
 
 ## Features (v1)
 
-- Summarize, categorize, suggest cleanup on a kanban board
+- Summarize, categorize, suggest cleanup on a kanban board (Keep/Delete + Sender Search)
 - Gmail via **IMAP app password** (read by default)
 - Optional **Suggested delete → Gmail Trash** behind `ALLOW_WRITE_ACTIONS` (off by default; confirmation + Undo; never expunge)
 - Experimental Outlook web scrape (Playwright; policy warning)

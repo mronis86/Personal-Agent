@@ -1,0 +1,227 @@
+import { describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createServer } from "node:http";
+import { loadConfig } from "../src/config.js";
+import { createMailServices } from "../src/mail/index.js";
+import { createHeuristicLlm } from "../src/llm/client.js";
+import { createTriageTools } from "../src/agent/triage.js";
+import { startDigestScheduler } from "../src/digest/scheduler.js";
+import { createMailActions } from "../src/mail/actions.js";
+import { createAppServer } from "../src/server/app.js";
+import { FIXTURES, createFixtureProvider } from "../src/mail/fixtures.js";
+import {
+  classifySubtype,
+  clusterBySender,
+  extractListUnsubscribeUrl,
+  parseSender,
+} from "../src/mail/sender-groups.js";
+import type { MessageSummary } from "../src/mail/types.js";
+
+async function listen(server: ReturnType<typeof createServer>) {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("no port");
+  return addr.port;
+}
+
+function cookieHeader(token: string) {
+  return `pa_token=${encodeURIComponent(token)}`;
+}
+
+describe("sender clustering + subtype heuristics", () => {
+  it("parses display name + domain into a stable key", () => {
+    const a = parseSender("Amazon.com <auto-confirm@amazon.example.com>");
+    const b = parseSender("Amazon.com <shipment-tracking@amazon.example.com>");
+    expect(a.displayName).toBe("Amazon.com");
+    expect(a.domain).toBe("amazon.example.com");
+    expect(a.key).toBe(b.key);
+  });
+
+  it("classifies Amazon-like orders vs shipping vs promo vs other", () => {
+    expect(
+      classifySubtype({
+        id: "1",
+        from: "Amazon.com <auto-confirm@amazon.example.com>",
+        subject: "Your order #112-4455667-8899001",
+        snippet: "Thanks for your order",
+        labels: ["INBOX"],
+      }),
+    ).toBe("Orders");
+
+    expect(
+      classifySubtype({
+        id: "2",
+        from: "Amazon.com <shipment-tracking@amazon.example.com>",
+        subject: "Your package was delivered",
+        snippet: "Delivered today",
+        labels: ["INBOX"],
+      }),
+    ).toBe("Shipping");
+
+    expect(
+      classifySubtype({
+        id: "3",
+        from: "Amazon.com <store-news@amazon.example.com>",
+        subject: "Deals for you — flash sale ends tonight",
+        snippet: "Shop now",
+        labels: ["INBOX", "CATEGORY_PROMOTIONS"],
+        hasListUnsubscribe: true,
+        gmailTab: "Promotions",
+      }),
+    ).toBe("Promo/Marketing");
+
+    expect(
+      classifySubtype({
+        id: "4",
+        from: "Amazon.com <account-update@amazon.example.com>",
+        subject: "New sign-in to your Amazon account",
+        snippet: "If this was you, no action needed",
+        labels: ["INBOX"],
+        gmailTab: "Updates",
+      }),
+    ).toBe("Other");
+
+    expect(
+      classifySubtype({
+        id: "5",
+        from: "Billing Bot <noreply@shop-example.com>",
+        subject: "Your receipt for order #48291",
+        snippet: "Thanks for your purchase",
+        labels: ["INBOX", "CATEGORY_PURCHASES"],
+      }),
+    ).toBe("Receipts");
+  });
+
+  it("clusters fixture Amazon samples into subtype rows", () => {
+    const amazon = FIXTURES.filter((m) =>
+      /amazon\.example\.com/i.test(m.from),
+    ).map(({ bodyText: _b, to: _t, ...summary }) => summary as MessageSummary);
+    expect(amazon.length).toBeGreaterThanOrEqual(5);
+
+    const groups = clusterBySender(amazon);
+    const bySubtype = Object.fromEntries(
+      groups.map((g) => [g.subtype, g.count] as const),
+    );
+    expect(bySubtype.Orders).toBeGreaterThanOrEqual(2);
+    expect(bySubtype.Shipping).toBeGreaterThanOrEqual(2);
+    expect(bySubtype["Promo/Marketing"]).toBeGreaterThanOrEqual(1);
+    expect(bySubtype.Other).toBeGreaterThanOrEqual(1);
+
+    // Same display brand across local-parts.
+    expect(new Set(groups.map((g) => g.displayName)).size).toBe(1);
+    expect(groups.every((g) => g.domain === "amazon.example.com")).toBe(true);
+  });
+
+  it("extracts http unsubscribe URLs (link-first)", () => {
+    expect(
+      extractListUnsubscribeUrl(
+        "<mailto:u@example.com>, <https://unsub.example.com/x>",
+      ),
+    ).toBe("https://unsub.example.com/x");
+    expect(extractListUnsubscribeUrl("<mailto:only@example.com>")).toBeNull();
+  });
+});
+
+describe("bulk delete updates persisted board (group-sized)", () => {
+  it("deletes multiple Amazon promo/order cards and persists board", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "pa-sender-bulk-"));
+    const config = loadConfig({
+      AUTH_TOKEN: "test-token-1234",
+      MAIL_MODE: "fixture",
+      DATA_DIR: dataDir,
+      DIGEST_ENABLED: "false",
+      ALLOW_WRITE_ACTIONS: "true",
+      WRITE_DRY_RUN: "false",
+      MAIL_SCOPE: "all",
+      MAIL_FETCH_LIMIT: "200",
+    } as NodeJS.ProcessEnv);
+    expect(config.MAIL_FETCH_LIMIT).toBe(200);
+
+    const mail = createMailServices(config);
+    const triage = createTriageTools(mail, config, createHeuristicLlm());
+    const digest = startDigestScheduler(config, triage);
+    const actions = createMailActions(config, mail);
+    const server = createAppServer({ config, mail, triage, digest, actions });
+    const port = await listen(server);
+    const cookie = cookieHeader(config.AUTH_TOKEN);
+
+    try {
+      const triageRes = await triage.triageMailbox("gmail", undefined, {
+        scope: "all",
+      });
+      expect(triageRes.groups?.length).toBeGreaterThan(0);
+
+      const amazonCards = triageRes.cards.filter((c) =>
+        /amazon\.example\.com/i.test(c.from),
+      );
+      expect(amazonCards.length).toBeGreaterThanOrEqual(5);
+
+      const shipping = amazonCards.filter((c) => c.senderSubtype === "Shipping");
+      expect(shipping.length).toBeGreaterThanOrEqual(2);
+      const beforeCount = triage.getLatestBoard()!.cards.length;
+
+      const delRes = await fetch(`http://127.0.0.1:${port}/api/mail/delete`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie,
+        },
+        body: JSON.stringify({
+          items: shipping.map((c) => ({
+            messageId: c.messageId,
+            sender: c.from,
+            subject: c.subject,
+          })),
+        }),
+      });
+      expect(delRes.status).toBe(200);
+      const delBody = (await delRes.json()) as {
+        ok: boolean;
+        removedIds: string[];
+        cards: { messageId: string }[];
+      };
+      expect(delBody.ok).toBe(true);
+      for (const c of shipping) {
+        expect(delBody.removedIds).toContain(c.messageId);
+        expect(
+          delBody.cards.some((x) => x.messageId === c.messageId),
+        ).toBe(false);
+      }
+
+      const boardFile = join(config.stateDir, "latest-board.json");
+      expect(existsSync(boardFile)).toBe(true);
+      const saved = JSON.parse(readFileSync(boardFile, "utf8"));
+      expect(saved.cards.length).toBe(beforeCount - shipping.length);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
+  });
+});
+
+describe("frontend by-sender helpers", () => {
+  it("app.js includes Sender Search view and group delete affordances", () => {
+    const src = readFileSync(join(process.cwd(), "public/app.js"), "utf8");
+    expect(src).toMatch(/clusterCardsBySender/);
+    expect(src).toMatch(/data-group-delete/);
+    expect(src).toMatch(/boardView/);
+    expect(src).toMatch(/groupCount/);
+    const html = readFileSync(join(process.cwd(), "public/index.html"), "utf8");
+    expect(html).toMatch(/>Sender Search</);
+    expect(html).toMatch(/>Keep \/ Delete</);
+    expect(html).not.toMatch(/>By sender</);
+  });
+
+  it("fixture provider exposes Amazon listUnsubscribeUrl on promo", async () => {
+    const gmail = createFixtureProvider("gmail");
+    const msgs = await gmail.listMessages({ scope: "promotions", limit: 100 });
+    const amazonPromo = msgs.find((m) =>
+      /store-news@amazon\.example\.com/i.test(m.from),
+    );
+    expect(amazonPromo?.hasListUnsubscribe).toBe(true);
+    expect(amazonPromo?.listUnsubscribeUrl).toMatch(/^https?:\/\//);
+  });
+});

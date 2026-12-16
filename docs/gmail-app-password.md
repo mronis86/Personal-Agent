@@ -22,7 +22,7 @@ GMAIL_USER=you@gmail.com
 GMAIL_APP_PASSWORD=your-16-char-app-password
 
 # Scan defaults (also adjustable in the dashboard)
-MAIL_FETCH_LIMIT=50
+MAIL_FETCH_LIMIT=200
 MAIL_LOOKBACK_DAYS=14
 MAIL_SCOPE=primary
 MAIL_PER_TAB_LIMIT=15
@@ -47,6 +47,7 @@ sudo docker compose up -d --build
 
 2. Keep `ALLOW_WRITE_ACTIONS=false` and triage **Primary** (default), last **14** days.  
    Each Gmail tab board has two columns: **Keep / Review** and **Suggested delete**.
+   Toggle **Sender Search** (per Gmail tab) to cluster by sender + subtype (Orders, Shipping, Receipts, Promo, Other) with counts, Unsubscribe links, Expand / Keep all / Delete all. Default fetch Limit is 200.
 
 3. Bonus cleanup: switch scope to **Promotions**, **Social**, or **Updates**, or use **All tabs**  
    (limited per tab). Use the Gmail tab bar to review each bucket.

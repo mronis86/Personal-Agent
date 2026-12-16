@@ -54,3 +54,19 @@ export function parseListUnsubscribeHeader(
       : String(headerValue);
   return /https?:|mailto:|<|>/i.test(text);
 }
+
+/** Prefer the first http(s) URL in List-Unsubscribe (never auto-POST). */
+export function extractListUnsubscribeUrl(
+  headerValue: string | Buffer | string[] | undefined | null,
+): string | null {
+  if (!headerValue) return null;
+  const text = Array.isArray(headerValue)
+    ? headerValue.join(" ")
+    : Buffer.isBuffer(headerValue)
+      ? headerValue.toString("utf8")
+      : String(headerValue);
+  const angle = /<(https?:[^>]+)>/i.exec(text);
+  if (angle?.[1]) return angle[1].trim();
+  const bare = /(https?:\/\/[^\s,>]+)/i.exec(text);
+  return bare?.[1]?.trim() ?? null;
+}
