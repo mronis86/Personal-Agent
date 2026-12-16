@@ -16,6 +16,7 @@ import {
   clusterBySender,
   extractListUnsubscribeUrl,
   parseSender,
+  rollupBySender,
 } from "../src/mail/sender-groups.js";
 import type { MessageSummary } from "../src/mail/types.js";
 
@@ -202,17 +203,43 @@ describe("bulk delete updates persisted board (group-sized)", () => {
   });
 });
 
+describe("sender rollup for collapsed Sender Search list", () => {
+  it("rolls Amazon subtype rows into one sender with nested subjects", () => {
+    const amazon = FIXTURES.filter((m) =>
+      /amazon\.example\.com/i.test(m.from),
+    ).map(({ bodyText: _b, to: _t, ...summary }) => summary as MessageSummary);
+    const rollups = rollupBySender(amazon);
+    expect(rollups.length).toBe(1);
+    expect(rollups[0]!.displayName).toBe("Amazon.com");
+    expect(rollups[0]!.count).toBe(amazon.length);
+    expect(rollups[0]!.subtypes.length).toBeGreaterThanOrEqual(3);
+    const subjects = rollups[0]!.subtypes.flatMap((s) => s.subjects);
+    expect(subjects.length).toBe(amazon.length);
+  });
+});
+
 describe("frontend by-sender helpers", () => {
-  it("app.js includes Sender Search view and group delete affordances", () => {
+  it("app.js includes Sender Search rollup view and mode switch", () => {
     const src = readFileSync(join(process.cwd(), "public/app.js"), "utf8");
-    expect(src).toMatch(/clusterCardsBySender/);
+    expect(src).toMatch(/rollupCardsBySender/);
     expect(src).toMatch(/data-group-delete/);
     expect(src).toMatch(/boardView/);
-    expect(src).toMatch(/groupCount/);
+    expect(src).toMatch(/boardTwo\.hidden/);
+    expect(src).toMatch(/boardSender\.hidden/);
+    expect(src).toMatch(/ensureSenderSearchFetchLimit/);
+    expect(src).toMatch(/fetch limit/);
+    expect(src).toMatch(/setConnStatus/);
+    expect(src).toMatch(/source:\s*"fetch"/);
     const html = readFileSync(join(process.cwd(), "public/index.html"), "utf8");
     expect(html).toMatch(/>Sender Search</);
     expect(html).toMatch(/>Keep \/ Delete</);
+    expect(html).toMatch(/id="board-sender"/);
+    expect(html).toMatch(/id="board-two"/);
     expect(html).not.toMatch(/>By sender</);
+    const css = readFileSync(join(process.cwd(), "public/styles.css"), "utf8");
+    expect(css).toMatch(/\.kanban(?:-two)?\[hidden\]/);
+    expect(css).toMatch(/\.sender-board\[hidden\]/);
+    expect(css).toMatch(/display:\s*none\s*!important/);
   });
 
   it("fixture provider exposes Amazon listUnsubscribeUrl on promo", async () => {

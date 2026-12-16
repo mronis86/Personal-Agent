@@ -42,12 +42,12 @@
               Days
               <input id="mail-lookback" type="number" min="1" max="365" value="14" />
             </label>
-            <label class="mini-field" title="Messages fetched per triage (default 200 for Sender Search)">
-              Limit
-              <input id="mail-fetch-limit" type="number" min="1" max="500" value="200" />
+            <label class="mini-field" title="Live header fetch per triage. Sender Search defaults to 200 (max 500). Not the LLM batch size.">
+              Fetch
+              <input id="mail-fetch-limit" type="number" min="1" max="500" value="200" aria-label="Mail fetch limit" />
             </label>
             <div class="actions actions-primary">
-              <button id="btn-test-gmail" type="button" class="secondary">Test Gmail</button>
+              <button id="btn-test-gmail" type="button" class="secondary" title="IMAP read-only login check">Test Gmail</button>
               <button id="btn-triage" type="button">Triage</button>
               <button id="btn-digest" type="button" class="secondary">Digest</button>
               <button id="btn-undo" type="button" class="secondary" disabled title="Nothing to undo">Undo</button>
@@ -128,8 +128,7 @@
           </div>
           <div id="board-sender" class="sender-board" aria-label="Sender Search groups" hidden>
             <p class="column-hint">
-              Sender Search for this Gmail tab: groups by sender name + subtype (Orders, Shipping, Receipts, Promo, Other) with email counts.
-              Fetches up to the Limit control (default 200). Expand for cards; Unsubscribe opens the List-Unsubscribe link; Delete all uses Trash-only + confirm.
+              Collapsed list of senders with email counts. Expand a row for subject lines (and subtypes). Bulk Delete all + Unsubscribe stay on the group — Trash-only with confirm.
             </p>
             <div id="sender-group-list" class="sender-group-list"></div>
           </div>

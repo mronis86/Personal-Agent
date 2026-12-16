@@ -125,6 +125,17 @@ export function createAppServer(opts: {
   const tasks = new Map<string, TaskState>();
   let lastConnectionTest: Record<string, unknown> | null = null;
 
+  /** After a successful live IMAP fetch/triage, stop nagging "not tested". */
+  function noteLiveFetchSuccess(fetchedCount: number) {
+    if (config.MAIL_MODE !== "live") return;
+    lastConnectionTest = {
+      ok: true,
+      inboxCount: fetchedCount,
+      source: "fetch",
+      testedAt: new Date().toISOString(),
+    };
+  }
+
   function getElapsedSeconds(task: TaskState): number {
     return Math.max(0, Math.floor((Date.now() - task.startedAt) / 1000));
   }
@@ -207,13 +218,27 @@ export function createAppServer(opts: {
 
         if (req.method === "GET" && path === "/api/status") {
           const board = triage.getLatestBoard();
+          const fetchedCount =
+            board?.fetchedCount ?? board?.cards?.length ?? 0;
+          // Live board with cards implies IMAP already worked this process
+          // (or a prior fetch left state) — do not keep showing "not tested".
+          if (
+            !lastConnectionTest &&
+            config.MAIL_MODE === "live" &&
+            config.GMAIL_USER &&
+            config.GMAIL_APP_PASSWORD &&
+            fetchedCount > 0 &&
+            board?.mailMode === "live"
+          ) {
+            noteLiveFetchSuccess(fetchedCount);
+          }
           sendJson(res, 200, {
             ...publicConfig(config),
             fixtureCount:
               config.MAIL_MODE === "fixture" ? FIXTURES.length : undefined,
             fixtureSetVersion:
               config.MAIL_MODE === "fixture" ? FIXTURE_SET_VERSION : null,
-            fetchedCount: board?.fetchedCount ?? board?.cards?.length ?? 0,
+            fetchedCount,
             lastConnectionTest,
             categoryModel: triage.getCategoryModel(),
             mailboxes: mail.listAvailable().map((m) => ({
@@ -587,6 +612,9 @@ export function createAppServer(opts: {
             scope: body.scope,
             limit: body.limit,
           });
+          noteLiveFetchSuccess(
+            result.fetchedCount ?? result.cards?.length ?? 0,
+          );
           sendJson(res, 200, result);
           return;
         }
@@ -633,6 +661,9 @@ export function createAppServer(opts: {
                   limit: body.limit,
                 },
               );
+              noteLiveFetchSuccess(
+                result.fetchedCount ?? result.cards?.length ?? 0,
+              );
               const t = tasks.get(taskId);
               if (!t) return;
               t.done = true;
@@ -662,11 +693,15 @@ export function createAppServer(opts: {
         if (req.method === "POST" && path === "/api/digest/run") {
           const out = await digest.runNow();
           const board = triage.getLatestBoard();
+          const cards = out.cards.length ? out.cards : board?.cards || [];
+          noteLiveFetchSuccess(
+            out.summary?.fetchedCount ?? cards.length,
+          );
           sendJson(res, 200, {
             ok: true,
             digest: out.text,
             summary: out.summary,
-            cards: out.cards.length ? out.cards : board?.cards || [],
+            cards,
           });
           return;
         }
@@ -692,6 +727,10 @@ export function createAppServer(opts: {
               });
               const out = await digest.runNow((s) => applyProgress(taskId, s));
               const board = triage.getLatestBoard();
+              const cards = out.cards.length ? out.cards : board?.cards || [];
+              noteLiveFetchSuccess(
+                out.summary?.fetchedCount ?? cards.length,
+              );
               const t = tasks.get(taskId);
               if (!t) return;
               t.done = true;
@@ -699,9 +738,9 @@ export function createAppServer(opts: {
                 ok: true,
                 digest: out.text,
                 summary: out.summary,
-                cards: out.cards.length ? out.cards : board?.cards || [],
+                cards,
               };
-              t.cards = out.cards.length ? out.cards : board?.cards || [];
+              t.cards = cards;
               t.updatedAt = Date.now();
             } catch (err) {
               const t = tasks.get(taskId);

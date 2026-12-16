@@ -26,9 +26,13 @@ describe("static UI assets", () => {
     );
     expect(css).not.toMatch(/grid-template-columns:\s*repeat\(\s*[356]\s*,/);
     expect(css).toMatch(/\.sender-group/);
+    expect(css).toMatch(/\.kanban(?:-two)?\[hidden\][^}]*display:\s*none\s*!important/s);
+    expect(css).toMatch(/\.sender-board\[hidden\][^}]*display:\s*none\s*!important/s);
     const htmlSrc = readFileSync(join(process.cwd(), "public/index.html"), "utf8");
     expect(htmlSrc).toMatch(/data-board-view="sender"/);
     expect(htmlSrc).toMatch(/id="board-sender"/);
+    expect(htmlSrc).toMatch(/mail-fetch-limit/);
+    expect(htmlSrc).toMatch(/value="200"/);
 
     const dataDir = mkdtempSync(join(tmpdir(), "pa-static-"));
     const config = loadConfig({

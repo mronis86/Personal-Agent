@@ -21,6 +21,27 @@ function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+/**
+ * How many UIDs to pull per Gmail category search.
+ * Single-tab (primary/…): honors fetch limit up to 500 (Sender Search default 200).
+ * All-tabs: uses MAIL_PER_TAB_LIMIT (max 100).
+ */
+export function resolveLivePerTabFetchLimit(opts: {
+  scope: MailScope;
+  limit?: number;
+  perTabLimit?: number;
+  mailFetchLimit: number;
+  mailPerTabLimit: number;
+}): number {
+  const requested =
+    opts.perTabLimit ??
+    (opts.scope === "all"
+      ? opts.mailPerTabLimit
+      : opts.limit ?? opts.mailFetchLimit);
+  const ceiling = opts.scope === "all" ? 100 : 500;
+  return Math.min(ceiling, Math.max(1, Number(requested) || 1));
+}
+
 function stripHtml(html: string): string {
   return html
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
@@ -398,16 +419,17 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
       const scope = resolveScope(input);
       const lookbackDays = resolveLookbackDays(input);
       const tabs = tabsForScope(scope);
-      const perTabLimit = Math.min(
-        50,
-        Math.max(
-          1,
-          input.perTabLimit ??
-            (scope === "all"
-              ? config.MAIL_PER_TAB_LIMIT
-              : input.limit ?? config.MAIL_FETCH_LIMIT),
-        ),
-      );
+      // Single-tab triage / Sender Search honors MAIL_FETCH_LIMIT (default 200,
+      // max 500). Do NOT hard-cap at 50 — that leftover clamp made live fetches
+      // look stuck at 50 even when the UI Limit field said 200.
+      // All-tabs mode still uses MAIL_PER_TAB_LIMIT (max 100) per category.
+      const perTabLimit = resolveLivePerTabFetchLimit({
+        scope,
+        limit: input.limit,
+        perTabLimit: input.perTabLimit,
+        mailFetchLimit: config.MAIL_FETCH_LIMIT,
+        mailPerTabLimit: config.MAIL_PER_TAB_LIMIT,
+      });
 
       return withInboxReadOnly(async (client) => {
         const uidTab = new Map<number, GmailTab>();

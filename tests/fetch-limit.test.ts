@@ -1,17 +1,93 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.js";
 import { createMailServices } from "../src/mail/index.js";
 import { createHeuristicLlm } from "../src/llm/client.js";
 import { createTriageTools } from "../src/agent/triage.js";
+import { resolveLivePerTabFetchLimit } from "../src/mail/gmail-imap.js";
 import {
   FIXTURES,
   FIXTURE_SET_VERSION,
   createFixtureProvider,
   heuristicCleanup,
 } from "../src/mail/fixtures.js";
+
+describe("live IMAP per-tab fetch limit (no leftover 50 cap)", () => {
+  it("honors MAIL_FETCH_LIMIT=200 for single-tab Sender Search", () => {
+    expect(
+      resolveLivePerTabFetchLimit({
+        scope: "primary",
+        limit: 200,
+        mailFetchLimit: 200,
+        mailPerTabLimit: 25,
+      }),
+    ).toBe(200);
+    expect(
+      resolveLivePerTabFetchLimit({
+        scope: "promotions",
+        limit: 200,
+        mailFetchLimit: 50,
+        mailPerTabLimit: 25,
+      }),
+    ).toBe(200);
+  });
+
+  it("does not clamp single-tab fetches to the old hard-cap of 50", () => {
+    expect(
+      resolveLivePerTabFetchLimit({
+        scope: "primary",
+        limit: 200,
+        mailFetchLimit: 200,
+        mailPerTabLimit: 25,
+      }),
+    ).toBeGreaterThan(50);
+    expect(
+      resolveLivePerTabFetchLimit({
+        scope: "primary",
+        mailFetchLimit: 200,
+        mailPerTabLimit: 25,
+      }),
+    ).toBe(200);
+  });
+
+  it("keeps all-tabs mode on MAIL_PER_TAB_LIMIT (≤100)", () => {
+    expect(
+      resolveLivePerTabFetchLimit({
+        scope: "all",
+        limit: 200,
+        mailFetchLimit: 200,
+        mailPerTabLimit: 25,
+      }),
+    ).toBe(25);
+    expect(
+      resolveLivePerTabFetchLimit({
+        scope: "all",
+        perTabLimit: 80,
+        mailFetchLimit: 200,
+        mailPerTabLimit: 25,
+      }),
+    ).toBe(80);
+    expect(
+      resolveLivePerTabFetchLimit({
+        scope: "all",
+        perTabLimit: 999,
+        mailFetchLimit: 200,
+        mailPerTabLimit: 25,
+      }),
+    ).toBe(100);
+  });
+
+  it("source no longer contains Math.min(50, …) IMAP clamp", () => {
+    const src = readFileSync(
+      join(process.cwd(), "src/mail/gmail-imap.ts"),
+      "utf8",
+    );
+    expect(src).toMatch(/resolveLivePerTabFetchLimit/);
+    expect(src).not.toMatch(/Math\.min\(\s*50\s*,/);
+  });
+});
 
 describe("fetch limit vs LLM batch size", () => {
   it("fixture provider always returns the full sample set for scope=all", async () => {

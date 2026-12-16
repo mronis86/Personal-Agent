@@ -250,3 +250,120 @@ export function summarizeGroupCounts(groups: SenderGroup[]): {
     bySubtype,
   };
 }
+
+/**
+ * UI rollup: one collapsed row per sender (display name + domain), with
+ * subtype buckets nested underneath for expand. Subjects listed per subtype.
+ */
+export type SenderRollup = {
+  key: string;
+  displayName: string;
+  domain: string;
+  count: number;
+  messageIds: string[];
+  hasListUnsubscribe: boolean;
+  listUnsubscribeUrl: string | null;
+  deleteCount: number;
+  subtypes: Array<{
+    subtype: SenderSubtype;
+    count: number;
+    subjects: string[];
+    messageIds: string[];
+  }>;
+};
+
+export function rollupBySender(messages: GroupableMessage[]): SenderRollup[] {
+  type SubAcc = {
+    subtype: SenderSubtype;
+    messageIds: string[];
+    subjects: string[];
+  };
+  type Acc = {
+    key: string;
+    displayName: string;
+    domain: string;
+    messageIds: string[];
+    hasListUnsubscribe: boolean;
+    listUnsubscribeUrl: string | null;
+    deleteCount: number;
+    subtypes: Map<SenderSubtype, SubAcc>;
+  };
+
+  const map = new Map<string, Acc>();
+
+  for (const m of messages) {
+    const parsed = parseSender(m.from);
+    const subtype = classifySubtype(m);
+    const senderKey = parsed.key;
+    let acc = map.get(senderKey);
+    if (!acc) {
+      acc = {
+        key: senderKey,
+        displayName: parsed.displayName,
+        domain: parsed.domain,
+        messageIds: [],
+        hasListUnsubscribe: false,
+        listUnsubscribeUrl: null,
+        deleteCount: 0,
+        subtypes: new Map(),
+      };
+      map.set(senderKey, acc);
+    }
+    acc.messageIds.push(m.id);
+    if (m.hasListUnsubscribe) acc.hasListUnsubscribe = true;
+    if (!acc.listUnsubscribeUrl && m.listUnsubscribeUrl) {
+      acc.listUnsubscribeUrl = m.listUnsubscribeUrl;
+    }
+    if (m.category === "Delete" || m.action === "delete") {
+      acc.deleteCount += 1;
+    }
+    let sub = acc.subtypes.get(subtype);
+    if (!sub) {
+      sub = { subtype, messageIds: [], subjects: [] };
+      acc.subtypes.set(subtype, sub);
+    }
+    sub.messageIds.push(m.id);
+    const subj = (m.subject || "(no subject)").trim();
+    if (subj) sub.subjects.push(subj);
+  }
+
+  const subtypeOrder: SenderSubtype[] = [
+    "Orders",
+    "Shipping",
+    "Receipts",
+    "Promo/Marketing",
+    "Other",
+  ];
+
+  return [...map.values()]
+    .map(
+      (acc): SenderRollup => ({
+        key: acc.key,
+        displayName: acc.displayName,
+        domain: acc.domain,
+        count: acc.messageIds.length,
+        messageIds: acc.messageIds,
+        hasListUnsubscribe: acc.hasListUnsubscribe,
+        listUnsubscribeUrl: acc.listUnsubscribeUrl,
+        deleteCount: acc.deleteCount,
+        subtypes: subtypeOrder
+          .filter((s) => acc.subtypes.has(s))
+          .map((s) => {
+            const sub = acc.subtypes.get(s)!;
+            return {
+              subtype: sub.subtype,
+              count: sub.messageIds.length,
+              subjects: sub.subjects,
+              messageIds: sub.messageIds,
+            };
+          }),
+      }),
+    )
+    .sort((a, b) => {
+      const byName = a.displayName
+        .toLowerCase()
+        .localeCompare(b.displayName.toLowerCase());
+      if (byName !== 0) return byName;
+      return b.count - a.count;
+    });
+}
