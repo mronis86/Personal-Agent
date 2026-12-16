@@ -56,7 +56,7 @@ function buildSummary(
     headline: result.headline,
     narrative: result.narrative,
     usedFallback: result.usedFallback,
-    fetchedCount: result.cards.length,
+    fetchedCount: result.fetchedCount,
     tabCounts: result.tabCounts || {},
     categoryCounts,
     deleteCount: result.cards.filter((c) => c.category === "Delete").length,
