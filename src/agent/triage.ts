@@ -100,6 +100,8 @@ export type TriageResult = {
   messages: MessageSummary[];
   source: string;
   cards: TriageCard[];
+  /** Messages fetched this run (may exceed board card count after filters). */
+  fetchedCount: number;
   groups?: SenderGroup[];
   usedFallback?: boolean;
   scope?: MailScope;
@@ -1025,6 +1027,7 @@ export function createTriageTools(
       source: mail.get(mailbox).label,
       usedFallback,
       cards,
+      fetchedCount: messages.length,
       groups,
       scope,
       tabCounts: tabCountsFromCards(cards),
@@ -1064,7 +1067,7 @@ export function createTriageTools(
       narrative: result.narrative,
       source: result.source,
       cards: result.cards,
-      fetchedCount: result.cards.length,
+      fetchedCount: result.fetchedCount,
       scope: result.scope,
       tabCounts: result.tabCounts,
       ...boardMeta(),
