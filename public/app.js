@@ -25,6 +25,7 @@ const deleteConfirmList = document.getElementById("delete-confirm-list");
 const inboxBatchBar = document.getElementById("inbox-batch-bar");
 
 const workIndicator = document.getElementById("work-indicator");
+const workMain = document.getElementById("work-main");
 const workDots = document.getElementById("work-dots");
 const workTime = document.getElementById("work-time");
 const workStage = document.getElementById("work-stage");
@@ -35,6 +36,8 @@ const workCount = document.getElementById("work-count");
 const chatDrawer = document.getElementById("chat-drawer");
 const chatToggleBtn = document.getElementById("btn-chat-toggle");
 const chatCloseBtn = document.getElementById("btn-chat-close");
+/** Chunk size for Trash moves so the UI can show Deleting n of N. */
+const DELETE_CHUNK_SIZE = 5;
 
 let lastStatus = null;
 let busyButtons = new Set();
@@ -169,9 +172,11 @@ function formatEta(seconds) {
   return rem ? `ETA ~${m}m ${rem}s` : `ETA ~${m}m`;
 }
 
-function startWorkingIndicator(targetButton, initialStage) {
+function startWorkingIndicator(targetButton, initialStage, opts = {}) {
   const startedAt = Date.now();
   let dots = 0;
+  const mode = opts.mode === "delete" ? "delete" : "work";
+  const mainLabel = opts.mainLabel || (mode === "delete" ? "Deleting" : "Working");
 
   busyButtons.add(targetButton);
   targetButton.disabled = true;
@@ -180,10 +185,15 @@ function startWorkingIndicator(targetButton, initialStage) {
   sendBtn.disabled = true;
   // Lock Sender Search bulk actions while headers are still sorting/loading.
   updateDeleteAllButton();
-  if (boardView === "sender") renderBoard(allCards);
+  document.body.classList.add("board-busy");
+  if (mode === "delete") workIndicator.classList.add("is-delete");
+  else workIndicator.classList.remove("is-delete");
+  // Re-render so Keep/Delete and Sender Search actions show disabled state.
+  renderBoard(allCards);
 
   workIndicator.hidden = false;
   workIndicator.removeAttribute("hidden");
+  if (workMain) workMain.textContent = mainLabel;
   workStage.textContent = initialStage || "";
   workTime.textContent = "0s";
   workDots.textContent = ".";
@@ -224,7 +234,9 @@ function startWorkingIndicator(targetButton, initialStage) {
       const total = Number(p.total ?? 0);
       const groupCount = Number(p.groupCount ?? 0);
       const senderCount = Number(p.senderCount ?? 0);
-      if (total > 0) {
+      if (p.phase === "delete" && total > 0) {
+        workCount.textContent = `Deleting ${current} of ${total}`;
+      } else if (total > 0) {
         const groupBit =
           groupCount > 0
             ? ` · ${groupCount} group${groupCount === 1 ? "" : "s"}${
@@ -234,6 +246,8 @@ function startWorkingIndicator(targetButton, initialStage) {
         workCount.textContent = `${current}/${total} emails${groupBit}`;
       } else if (p.phase === "fetch") {
         workCount.textContent = "Fetching…";
+      } else if (p.phase === "delete") {
+        workCount.textContent = "Deleting…";
       } else {
         workCount.textContent = "";
       }
@@ -252,18 +266,21 @@ function startWorkingIndicator(targetButton, initialStage) {
       clearInterval(dotsInt);
       workIndicator.hidden = true;
       workIndicator.setAttribute("hidden", "");
+      workIndicator.classList.remove("is-delete");
+      if (workMain) workMain.textContent = "Working";
       busyButtons.delete(targetButton);
       if (busyButtons.size === 0) {
         triageBtn.disabled = false;
         digestBtn.disabled = false;
         sendBtn.disabled = false;
+        document.body.classList.remove("board-busy");
       }
       // Re-enable Sender Search delete/keep once classify/sort finishes.
       updateDeleteAllButton();
       syncSenderSelectionBar(
         cardsForVisibleTabs(allCards),
       );
-      if (boardView === "sender") renderBoard(allCards);
+      renderBoard(allCards);
     },
   };
 }
@@ -379,11 +396,17 @@ function syncWriteUi(flags = {}) {
     ? "Undo last Trash move"
     : "Set ALLOW_WRITE_ACTIONS=true in .env and restart to enable undo";
   updateDeleteAllButton();
+  const busy = isBoardBusy();
   document.querySelectorAll("[data-delete-btn], [data-keep-btn]").forEach((btn) => {
-    if (btn.dataset.keepBtn != null) return;
+    if (btn.dataset.keepBtn != null) {
+      btn.disabled = busy;
+      return;
+    }
     if (btn.dataset.deleteBtn != null) {
-      btn.disabled = !allowWriteActions;
-      btn.title = tip;
+      btn.disabled = !allowWriteActions || busy;
+      btn.title = busy
+        ? "Wait for the current action to finish"
+        : tip;
     }
   });
 }
@@ -889,21 +912,32 @@ function createCardElement(card) {
       }>Important</span>
     </div>`;
 
-  const writeTip = allowWriteActions
-    ? writeDryRun
-      ? "Dry-run: simulated only"
-      : "Move to Gmail Trash (recoverable)"
-    : "Set ALLOW_WRITE_ACTIONS=true in .env and restart";
+  const boardBusy = isBoardBusy();
+  const writeTip = boardBusy
+    ? "Wait for the current action to finish"
+    : allowWriteActions
+      ? writeDryRun
+        ? "Dry-run: simulated only"
+        : "Move to Gmail Trash (recoverable)"
+      : "Set ALLOW_WRITE_ACTIONS=true in .env and restart";
 
   const deleteActions = isDeleteCard(card)
     ? `<div class="card-delete-actions">
         <button type="button" class="danger" data-delete-btn ${
-          allowWriteActions ? "" : "disabled"
+          allowWriteActions && !boardBusy ? "" : "disabled"
         } title="${escapeHtml(writeTip)}">Delete</button>
-        <button type="button" class="secondary" data-keep-btn>Keep</button>
+        <button type="button" class="secondary" data-keep-btn ${
+          boardBusy ? "disabled" : ""
+        }>Keep</button>
       </div>`
     : `<div class="card-delete-actions">
-        <button type="button" class="secondary" data-move-delete-btn title="Move to Suggested delete for training">Move to delete</button>
+        <button type="button" class="secondary" data-move-delete-btn ${
+          boardBusy ? "disabled" : ""
+        } title="${escapeHtml(
+          boardBusy
+            ? "Wait for the current action to finish"
+            : "Move to Suggested delete for training",
+        )}">Move to delete</button>
       </div>`;
 
   el.innerHTML = `
@@ -1973,7 +2007,33 @@ function openDeleteConfirm(items) {
       ? "WRITE_DRY_RUN is on — cards leave the board, but Gmail is not changed."
       : "Moves to Gmail Trash (recoverable ~30 days). Never permanently expunges.";
   }
+  const goBtn = document.getElementById("delete-confirm-go");
+  const cancelBtn = document.getElementById("delete-confirm-cancel");
+  if (goBtn) goBtn.disabled = false;
+  if (cancelBtn) cancelBtn.disabled = false;
   deleteConfirm.showModal();
+}
+
+function applyDeleteChunkToBoard(okIds, result) {
+  for (const id of okIds) {
+    removedMessageIds.add(id);
+    selectedMessageIds.delete(id);
+    expandedMessageIds.delete(id);
+  }
+
+  // Always drop okIds from the live board first so a stale server board
+  // (mid-triage save not yet updated) cannot resurrect trashed cards.
+  let nextCards = allCards.filter((c) => !okIds.has(c.messageId));
+  if (Array.isArray(result.cards)) {
+    const serverFiltered = filterRemovedCards(result.cards);
+    // Prefer server persistence when no other triage work is painting;
+    // never reintroduce okIds. During our own delete indicator we still
+    // accept server cards (busyButtons includes the delete target).
+    const serverIds = new Set(serverFiltered.map((c) => c.messageId));
+    const localExtras = nextCards.filter((c) => !serverIds.has(c.messageId));
+    nextCards = [...serverFiltered, ...localExtras];
+  }
+  applyServerCards(nextCards);
 }
 
 async function runDeletes(items) {
@@ -1988,61 +2048,119 @@ async function runDeletes(items) {
   }
   actionInFlight = true;
   deleteAllBtn.disabled = true;
-  syncSenderSelectionBar(
-    cardsForVisibleTabs(allCards),
-  );
+  const total = clean.length;
+  const undoBatchId =
+    typeof crypto !== "undefined" && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `del-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const controller = startWorkingIndicator(deleteAllBtn, "Moving to Trash", {
+    mode: "delete",
+    mainLabel: "Deleting",
+  });
+  controller.setProgress({
+    stage: "Moving to Trash",
+    progress: {
+      phase: "delete",
+      current: 0,
+      total,
+      percent: 0,
+      label: "Moving to Trash",
+    },
+  });
+  syncSenderSelectionBar(cardsForVisibleTabs(allCards));
+
+  let done = 0;
+  let okCount = 0;
+  let failCount = 0;
+  let dryRun = false;
+  let undoneAvailable = false;
+  const startedAt = Date.now();
+
+  function deleteEtaSeconds(completed) {
+    if (completed <= 0) return null;
+    const elapsed = Math.max(0.001, (Date.now() - startedAt) / 1000);
+    const rate = completed / elapsed;
+    if (!(rate > 0) || completed >= total) return null;
+    return Math.round((total - completed) / rate);
+  }
+
   try {
-    const result = await api("/api/mail/delete", {
-      method: "POST",
-      body: JSON.stringify({ items: clean }),
-    });
-    const okIds = new Set(
-      (result.removedIds ||
-        (result.results || []).filter((r) => r.ok).map((r) => r.messageId)),
-    );
-    const failed = (result.results || []).filter((r) => !r.ok);
+    for (let i = 0; i < clean.length; i += DELETE_CHUNK_SIZE) {
+      const chunk = clean.slice(i, i + DELETE_CHUNK_SIZE);
+      const inFlight = Math.min(i + 1, total);
 
-    for (const id of okIds) {
-      removedMessageIds.add(id);
-      selectedMessageIds.delete(id);
-      expandedMessageIds.delete(id);
+      controller.setProgress({
+        stage: "Moving to Trash",
+        progress: {
+          phase: "delete",
+          current: Math.max(done, inFlight),
+          total,
+          percent: Math.round((done / total) * 100),
+          label: "Moving to Trash",
+          etaSeconds: deleteEtaSeconds(done),
+        },
+      });
+
+      const result = await api("/api/mail/delete", {
+        method: "POST",
+        body: JSON.stringify({ items: chunk, undoBatchId }),
+      });
+
+      const okIds = new Set(
+        result.removedIds ||
+          (result.results || []).filter((r) => r.ok).map((r) => r.messageId),
+      );
+      const failed = (result.results || []).filter((r) => !r.ok);
+      okCount += okIds.size;
+      failCount += failed.length;
+      if (result.dryRun) dryRun = true;
+      if (result.undoneAvailable) undoneAvailable = true;
+
+      applyDeleteChunkToBoard(okIds, result);
+      done = Math.min(total, done + chunk.length);
+
+      controller.setProgress({
+        stage: "Moving to Trash",
+        progress: {
+          phase: "delete",
+          current: done,
+          total,
+          percent: Math.round((done / total) * 100),
+          label: "Moving to Trash",
+          etaSeconds: deleteEtaSeconds(done),
+        },
+      });
     }
 
-    // Always drop okIds from the live board first so a stale server board
-    // (mid-triage save not yet updated) cannot resurrect trashed cards.
-    let nextCards = allCards.filter((c) => !okIds.has(c.messageId));
-    if (Array.isArray(result.cards)) {
-      const serverFiltered = filterRemovedCards(result.cards);
-      if (busyButtons.size === 0) {
-        // Prefer server persistence when triage is idle; never reintroduce okIds.
-        const serverIds = new Set(serverFiltered.map((c) => c.messageId));
-        const localExtras = nextCards.filter((c) => !serverIds.has(c.messageId));
-        nextCards = [...serverFiltered, ...localExtras];
-      }
-    }
-    applyServerCards(nextCards);
-
-    updateUndoButton(Boolean(result.undoneAvailable));
-    const msg = result.dryRun
-      ? `Dry-run: simulated trash for ${okIds.size} message(s) — Gmail unchanged.`
-      : `Moved ${okIds.size} message(s) to Trash (recoverable ~30 days).`;
-    showToast(msg, result.dryRun ? "warn" : "ok");
+    updateUndoButton(undoneAvailable);
+    const msg = dryRun
+      ? `Dry-run: simulated trash for ${okCount} of ${total} — Gmail unchanged.`
+      : okCount === total
+        ? `Moved ${okCount} message${okCount === 1 ? "" : "s"} to Trash (recoverable ~30 days).`
+        : `Moved ${okCount} of ${total} to Trash${failCount ? ` · ${failCount} failed` : ""}.`;
+    showToast(msg, dryRun ? "warn" : failCount ? "warn" : "ok");
     append("system", msg);
-    if (failed.length) {
-      const failMsg = `${failed.length} delete(s) failed.`;
+    if (failCount) {
+      const failMsg = `${failCount} delete${failCount === 1 ? "" : "s"} failed.`;
       showToast(failMsg, "err");
       append("error", failMsg);
     }
   } catch (err) {
     const msg = String(err.message || err);
-    showToast(msg, "err");
-    append("error", msg);
-  } finally {
-    actionInFlight = false;
-    updateDeleteAllButton();
-    syncSenderSelectionBar(
-      cardsForVisibleTabs(allCards),
+    showToast(
+      done > 0
+        ? `Delete stopped after ${okCount} of ${total}: ${msg}`
+        : msg,
+      "err",
     );
+    append("error", msg);
+    if (undoneAvailable) updateUndoButton(true);
+  } finally {
+    // Clear in-flight before stop() re-renders so actions re-enable.
+    actionInFlight = false;
+    controller.stop();
+    updateDeleteAllButton();
+    syncSenderSelectionBar(cardsForVisibleTabs(allCards));
   }
 }
 
@@ -2213,7 +2331,22 @@ deleteConfirm.addEventListener("close", async () => {
   }
   const items = pendingDeleteItems;
   pendingDeleteItems = [];
+  // Dialog already closed; runDeletes shows the work indicator + disables actions.
   await runDeletes(items);
+});
+
+// Prevent double-submit if the confirm button is activated twice quickly.
+deleteConfirm.querySelector("form")?.addEventListener("submit", (e) => {
+  const submitter = e.submitter;
+  if (submitter?.value !== "confirm") return;
+  if (actionInFlight || pendingDeleteItems.length === 0) {
+    e.preventDefault();
+    return;
+  }
+  const goBtn = document.getElementById("delete-confirm-go");
+  const cancelBtn = document.getElementById("delete-confirm-cancel");
+  if (goBtn) goBtn.disabled = true;
+  if (cancelBtn) cancelBtn.disabled = true;
 });
 
 undoBtn.addEventListener("click", async () => {

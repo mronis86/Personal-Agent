@@ -57,8 +57,9 @@
           </div>
         </header>
 
-        <div id="work-indicator" class="work-indicator" hidden>
+        <div id="work-indicator" class="work-indicator" hidden role="status" aria-live="polite">
           <div class="work-row">
+            <span class="work-spinner" aria-hidden="true"></span>
             <span id="work-main">Working</span>
             <span id="work-dots" class="work-dots">.</span>
             <span id="work-time" class="work-time">0s</span>
@@ -164,8 +165,8 @@
             <ul id="delete-confirm-list"></ul>
             <p class="hint">Moves to Gmail Trash (recoverable ~30 days). Never permanently expunges.</p>
             <div class="dialog-actions">
-              <button value="cancel" class="secondary">Cancel</button>
-              <button value="confirm" class="danger">Delete</button>
+              <button value="cancel" class="secondary" id="delete-confirm-cancel">Cancel</button>
+              <button value="confirm" class="danger" id="delete-confirm-go">Delete</button>
             </div>
           </form>
         </dialog>

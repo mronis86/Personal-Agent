@@ -414,6 +414,8 @@ export function createAppServer(opts: {
               originalCategory?: string;
               originalAction?: string;
             }>;
+            /** Same id across chunked delete requests → one Undo batch. */
+            undoBatchId?: string;
           };
           const items = body.items || [];
           if (!items.length) {
@@ -445,6 +447,12 @@ export function createAppServer(opts: {
               sender: it.sender,
               subject: it.subject || "",
             })),
+            {
+              undoBatchId:
+                typeof body.undoBatchId === "string"
+                  ? body.undoBatchId
+                  : undefined,
+            },
           );
           if (!result.ok) {
             sendJson(res, 403, { error: result.error });
