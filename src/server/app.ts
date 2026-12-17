@@ -421,6 +421,24 @@ export function createAppServer(opts: {
             return;
           }
 
+          // Sender Search group keys look like `brand|domain` or `brand|domain|Subtype`.
+          // Never accept those as message UIDs — Trash moves need gmail-uid-* / fixture ids.
+          const badIds = items.filter(
+            (it) =>
+              !it.messageId ||
+              typeof it.messageId !== "string" ||
+              it.messageId.includes("|") ||
+              it.messageId === "__other_low_volume__",
+          );
+          if (badIds.length) {
+            sendJson(res, 400, {
+              error:
+                "items must use message UIDs (not sender group keys). Expand the group and delete selected emails.",
+              badIds: badIds.map((it) => it.messageId),
+            });
+            return;
+          }
+
           const result = await actions.deleteMessages(
             items.map((it) => ({
               messageId: it.messageId,

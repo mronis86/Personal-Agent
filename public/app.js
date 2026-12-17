@@ -48,11 +48,37 @@ let expandedGroupKeys = new Set();
 let selectedMessageIds = new Set();
 /** Expanded email preview rows in Sender Search (messageId). */
 let expandedMessageIds = new Set();
+/**
+ * Message UIDs successfully trashed this session. Filters progress/re-triage
+ * paints so mid-sort deletes do not resurrect until undo/restore.
+ */
+let removedMessageIds = new Set();
 /** Newest-first offset for multi-batch Sender Search / triage. */
 let fetchOffset = 0;
 let triageHasMore = false;
 let lastConn = null;
 let actionInFlight = false;
+
+/** True while triage/digest/chat is working or a board write is in flight. */
+function isBoardBusy() {
+  return actionInFlight || busyButtons.size > 0;
+}
+
+/** Message UIDs only — reject sender/subtype group keys (`brand|domain`). */
+function isMailMessageId(id) {
+  return (
+    typeof id === "string" &&
+    id.length > 0 &&
+    !id.includes("|") &&
+    id !== "__other_low_volume__"
+  );
+}
+
+function filterRemovedCards(cards) {
+  const list = Array.isArray(cards) ? cards : [];
+  if (!removedMessageIds.size) return list;
+  return list.filter((c) => c && !removedMessageIds.has(c.messageId));
+}
 const toastHost = document.getElementById("toast-host");
 const boardTwo = document.getElementById("board-two");
 const boardSender = document.getElementById("board-sender");
@@ -135,6 +161,9 @@ function startWorkingIndicator(targetButton, initialStage) {
   triageBtn.disabled = true;
   digestBtn.disabled = true;
   sendBtn.disabled = true;
+  // Lock Sender Search bulk actions while headers are still sorting/loading.
+  updateDeleteAllButton();
+  if (boardView === "sender") renderBoard(allCards);
 
   workIndicator.hidden = false;
   workIndicator.removeAttribute("hidden");
@@ -212,6 +241,12 @@ function startWorkingIndicator(targetButton, initialStage) {
         digestBtn.disabled = false;
         sendBtn.disabled = false;
       }
+      // Re-enable Sender Search delete/keep once classify/sort finishes.
+      updateDeleteAllButton();
+      syncSenderSelectionBar(
+        allCards.filter((c) => (c.gmailTab || "Primary") === activeBoardTab),
+      );
+      if (boardView === "sender") renderBoard(allCards);
     },
   };
 }
@@ -345,7 +380,7 @@ function updateDeleteAllButton() {
       ? document.querySelectorAll("#col-Keep .card").length
       : tabCards.length - deleteCards.length;
   deleteAllBtn.textContent = `Delete all ${n}`;
-  deleteAllBtn.disabled = !allowWriteActions || n === 0;
+  deleteAllBtn.disabled = !allowWriteActions || n === 0 || isBoardBusy();
   const keepCount = document.getElementById("count-keep");
   const delCount = document.getElementById("count-delete");
   if (keepCount) keepCount.textContent = String(keepN);
@@ -1230,7 +1265,7 @@ function syncLoadNextButton() {
   const lim = currentFetchLimitLabel();
   if (btnLoadNextBatch) {
     btnLoadNextBatch.hidden = boardView !== "sender";
-    btnLoadNextBatch.disabled = !triageHasMore || actionInFlight;
+    btnLoadNextBatch.disabled = !triageHasMore || isBoardBusy();
     btnLoadNextBatch.textContent = `Load next ${lim}`;
   }
   if (senderBatchStatus) {
@@ -1273,11 +1308,11 @@ function syncSenderSelectionBar(tabCards) {
   countEl.textContent = `${n} selected`;
   const delBtn = document.getElementById("btn-sender-delete-selected");
   if (delBtn) {
-    delBtn.disabled = !allowWriteActions || n === 0 || actionInFlight;
+    delBtn.disabled = !allowWriteActions || n === 0 || isBoardBusy();
     delBtn.textContent = `Delete selected ${n}`;
   }
   const keepBtn = document.getElementById("btn-sender-keep-selected");
-  if (keepBtn) keepBtn.disabled = n === 0 || actionInFlight;
+  if (keepBtn) keepBtn.disabled = n === 0 || isBoardBusy();
 }
 
 function createSenderMailRow(card, groupKey, subtype) {
@@ -1346,11 +1381,15 @@ function createSenderGroupElement(group) {
   el.dataset.groupKey = group.key;
   const n = group.cards.length;
   const expanded = expandedGroupKeys.has(group.key);
-  const writeTip = allowWriteActions
-    ? writeDryRun
-      ? "Dry-run: simulated only"
-      : "Move to Gmail Trash (recoverable)"
-    : "Set ALLOW_WRITE_ACTIONS=true in .env and restart";
+  const boardBusy = isBoardBusy();
+  const writeTip = boardBusy
+    ? "Wait for triage/sort to finish before deleting"
+    : allowWriteActions
+      ? writeDryRun
+        ? "Dry-run: simulated only"
+        : "Move to Gmail Trash (recoverable)"
+      : "Set ALLOW_WRITE_ACTIONS=true in .env and restart";
+  const deletesDisabled = !allowWriteActions || boardBusy;
   const groupSelected = group.cards.filter((c) =>
     selectedMessageIds.has(c.messageId),
   ).length;
@@ -1405,12 +1444,12 @@ function createSenderGroupElement(group) {
           <div class="sender-subtype-actions">
             <button type="button" class="danger" data-subtype-delete data-subtype="${escapeHtml(
               s.subtype,
-            )}" ${allowWriteActions ? "" : "disabled"} title="${escapeHtml(
+            )}" ${deletesDisabled ? "disabled" : ""} title="${escapeHtml(
               writeTip,
             )}">Delete ${s.cards.length}</button>
             <button type="button" class="secondary" data-subtype-keep data-subtype="${escapeHtml(
               s.subtype,
-            )}">Keep ${s.cards.length}</button>
+            )}" ${boardBusy ? "disabled" : ""}>Keep ${s.cards.length}</button>
           </div>
         </div>
         <div class="sender-mail-list">${mailRows}</div>
@@ -1450,10 +1489,12 @@ function createSenderGroupElement(group) {
       </div>
       <div class="sender-group-actions">
         <button type="button" class="danger" data-group-delete ${
-          allowWriteActions ? "" : "disabled"
+          deletesDisabled ? "disabled" : ""
         } title="${escapeHtml(writeTip)}">Delete all ${n}</button>
         ${unsubHtml}
-        <button type="button" class="secondary" data-group-keep>Keep all</button>
+        <button type="button" class="secondary" data-group-keep ${
+          boardBusy ? "disabled" : ""
+        }>Keep all</button>
         ${
           group.isLowVolumeBucket
             ? ""
@@ -1509,7 +1550,7 @@ function renderSenderBoard(tabCards) {
 }
 
 function renderBoard(cards) {
-  allCards = Array.isArray(cards) ? cards : [];
+  allCards = filterRemovedCards(Array.isArray(cards) ? cards : []);
   updateTabCounts(allCards);
   syncBoardViewUi();
 
@@ -1596,23 +1637,35 @@ function cardPayload(cardEl) {
 }
 
 function openDeleteConfirm(items) {
-  pendingDeleteItems = items;
+  if (isBoardBusy()) {
+    showToast("Wait for triage/sort to finish before deleting.", "warn");
+    return;
+  }
+  const clean = (items || []).filter((it) => isMailMessageId(it.messageId));
+  if (!clean.length) {
+    showToast(
+      "No valid message IDs to delete (group keys are not emails).",
+      "err",
+    );
+    return;
+  }
+  pendingDeleteItems = clean;
   deleteConfirmSummary.textContent = writeDryRun
-    ? `Dry-run: simulate moving ${items.length} email${
-        items.length === 1 ? "" : "s"
+    ? `Dry-run: simulate moving ${clean.length} email${
+        clean.length === 1 ? "" : "s"
       } to Trash? (no IMAP change)`
-    : `Move ${items.length} email${
-        items.length === 1 ? "" : "s"
+    : `Move ${clean.length} email${
+        clean.length === 1 ? "" : "s"
       } to Trash?`;
-  deleteConfirmList.innerHTML = items
+  deleteConfirmList.innerHTML = clean
     .slice(0, 40)
     .map(
       (it) =>
         `<li><strong>${escapeHtml(it.sender)}</strong> — ${escapeHtml(it.subject || "(no subject)")}</li>`,
     )
     .join("");
-  if (items.length > 40) {
-    deleteConfirmList.innerHTML += `<li>…and ${items.length - 40} more</li>`;
+  if (clean.length > 40) {
+    deleteConfirmList.innerHTML += `<li>…and ${clean.length - 40} more</li>`;
   }
   const hint = deleteConfirm.querySelector(".hint");
   if (hint) {
@@ -1625,12 +1678,23 @@ function openDeleteConfirm(items) {
 
 async function runDeletes(items) {
   if (!items.length || actionInFlight) return;
+  const clean = items.filter((it) => isMailMessageId(it.messageId));
+  if (!clean.length) {
+    showToast(
+      "No valid message IDs to delete (group keys are not emails).",
+      "err",
+    );
+    return;
+  }
   actionInFlight = true;
   deleteAllBtn.disabled = true;
+  syncSenderSelectionBar(
+    allCards.filter((c) => (c.gmailTab || "Primary") === activeBoardTab),
+  );
   try {
     const result = await api("/api/mail/delete", {
       method: "POST",
-      body: JSON.stringify({ items }),
+      body: JSON.stringify({ items: clean }),
     });
     const okIds = new Set(
       (result.removedIds ||
@@ -1639,16 +1703,24 @@ async function runDeletes(items) {
     const failed = (result.results || []).filter((r) => !r.ok);
 
     for (const id of okIds) {
+      removedMessageIds.add(id);
       selectedMessageIds.delete(id);
       expandedMessageIds.delete(id);
     }
 
+    // Always drop okIds from the live board first so a stale server board
+    // (mid-triage save not yet updated) cannot resurrect trashed cards.
+    let nextCards = allCards.filter((c) => !okIds.has(c.messageId));
     if (Array.isArray(result.cards)) {
-      applyServerCards(result.cards);
-    } else {
-      allCards = allCards.filter((c) => !okIds.has(c.messageId));
-      renderBoard(allCards);
+      const serverFiltered = filterRemovedCards(result.cards);
+      if (busyButtons.size === 0) {
+        // Prefer server persistence when triage is idle; never reintroduce okIds.
+        const serverIds = new Set(serverFiltered.map((c) => c.messageId));
+        const localExtras = nextCards.filter((c) => !serverIds.has(c.messageId));
+        nextCards = [...serverFiltered, ...localExtras];
+      }
     }
+    applyServerCards(nextCards);
 
     updateUndoButton(Boolean(result.undoneAvailable));
     const msg = result.dryRun
@@ -1668,6 +1740,9 @@ async function runDeletes(items) {
   } finally {
     actionInFlight = false;
     updateDeleteAllButton();
+    syncSenderSelectionBar(
+      allCards.filter((c) => (c.gmailTab || "Primary") === activeBoardTab),
+    );
   }
 }
 
@@ -1818,27 +1893,18 @@ boardEl.addEventListener("click", async (e) => {
 });
 
 deleteAllBtn.addEventListener("click", () => {
-  if (actionInFlight) return;
-  if (!allowWriteActions) {
-    const msg =
-      "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.";
-    showToast(msg, "err");
-    append("error", msg);
-    return;
-  }
+  if (!guardSenderDelete()) return;
   const items =
     boardView === "columns"
-      ? [...document.querySelectorAll("#col-Delete .card")].map(cardPayload)
-      : allCards
-          .filter(
+      ? [...document.querySelectorAll("#col-Delete .card")]
+          .map(cardPayload)
+          .filter((it) => isMailMessageId(it.messageId))
+      : cardsToDeleteItems(
+          allCards.filter(
             (c) =>
               (c.gmailTab || "Primary") === activeBoardTab && isDeleteCard(c),
-          )
-          .map((c) => ({
-            messageId: c.messageId,
-            sender: c.from,
-            subject: c.subject,
-          }));
+          ),
+        );
   if (!items.length) return;
   openDeleteConfirm(items);
 });
@@ -1867,6 +1933,11 @@ undoBtn.addEventListener("click", async () => {
   try {
     const result = await api("/api/mail/undo", { method: "POST", body: "{}" });
     updateUndoButton(false);
+    // Allow restored ids to reappear on the next triage paint.
+    for (const r of result.results || []) {
+      if (r?.messageId) removedMessageIds.delete(r.messageId);
+    }
+    if (!(result.results || []).length) removedMessageIds.clear();
     const msg = result.dryRun
       ? "Dry-run undo recorded (no IMAP restore). Re-triage to refresh."
       : "Undo complete — restored last Trash batch. Re-triage to see messages.";
@@ -1972,11 +2043,28 @@ async function keepSenderCards(cards, toastLabel) {
 }
 
 function cardsToDeleteItems(cards) {
-  return cards.map((c) => ({
-    messageId: c.messageId,
-    sender: c.from,
-    subject: c.subject,
-  }));
+  return (cards || [])
+    .filter((c) => isMailMessageId(c.messageId))
+    .map((c) => ({
+      messageId: c.messageId,
+      sender: c.from,
+      subject: c.subject,
+    }));
+}
+
+function guardSenderDelete() {
+  if (isBoardBusy()) {
+    showToast("Wait for triage/sort to finish before deleting.", "warn");
+    return false;
+  }
+  if (!allowWriteActions) {
+    showToast(
+      "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.",
+      "err",
+    );
+    return false;
+  }
+  return true;
 }
 
 function selectedCardsInTab(tabCards) {
@@ -2062,14 +2150,7 @@ boardSender?.addEventListener("click", async (e) => {
 
   const subtypeDelete = e.target.closest?.("[data-subtype-delete]");
   if (subtypeDelete) {
-    if (actionInFlight) return;
-    if (!allowWriteActions) {
-      showToast(
-        "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.",
-        "err",
-      );
-      return;
-    }
+    if (!guardSenderDelete()) return;
     const subtype = subtypeDelete.dataset.subtype;
     const sub = group.subtypes.find((s) => s.subtype === subtype);
     if (!sub?.cards?.length) return;
@@ -2079,6 +2160,10 @@ boardSender?.addEventListener("click", async (e) => {
 
   const subtypeKeep = e.target.closest?.("[data-subtype-keep]");
   if (subtypeKeep) {
+    if (isBoardBusy()) {
+      showToast("Wait for triage/sort to finish before keeping.", "warn");
+      return;
+    }
     const subtype = subtypeKeep.dataset.subtype;
     const sub = group.subtypes.find((s) => s.subtype === subtype);
     if (!sub?.cards?.length) return;
@@ -2114,6 +2199,10 @@ boardSender?.addEventListener("click", async (e) => {
   }
 
   if (e.target.closest?.("[data-group-keep]")) {
+    if (isBoardBusy()) {
+      showToast("Wait for triage/sort to finish before keeping.", "warn");
+      return;
+    }
     await keepSenderCards(
       group.cards,
       `Kept all ${group.cards.length} from ${group.displayName}.`,
@@ -2122,14 +2211,7 @@ boardSender?.addEventListener("click", async (e) => {
   }
 
   if (e.target.closest?.("[data-group-delete]")) {
-    if (actionInFlight) return;
-    if (!allowWriteActions) {
-      showToast(
-        "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.",
-        "err",
-      );
-      return;
-    }
+    if (!guardSenderDelete()) return;
     openDeleteConfirm(cardsToDeleteItems(group.cards));
     return;
   }
@@ -2162,14 +2244,7 @@ boardSender?.addEventListener("click", async (e) => {
 document
   .getElementById("btn-sender-delete-selected")
   ?.addEventListener("click", () => {
-    if (actionInFlight) return;
-    if (!allowWriteActions) {
-      showToast(
-        "Writes disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.",
-        "err",
-      );
-      return;
-    }
+    if (!guardSenderDelete()) return;
     const tabCards = allCards.filter(
       (c) => (c.gmailTab || "Primary") === activeBoardTab,
     );
@@ -2181,6 +2256,10 @@ document
 document
   .getElementById("btn-sender-keep-selected")
   ?.addEventListener("click", async () => {
+    if (isBoardBusy()) {
+      showToast("Wait for triage/sort to finish before keeping.", "warn");
+      return;
+    }
     const tabCards = allCards.filter(
       (c) => (c.gmailTab || "Primary") === activeBoardTab,
     );
