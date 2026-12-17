@@ -100,12 +100,19 @@ export type ListInboxInput = {
    * matches with UID strictly less than this value (older than the prior page).
    * When set (or offset > 0), live IMAP does not re-apply lookbackDays — Days
    * only windows the opening page; append pages walk older mail by UID.
+   * Ignored when `excludeUids` is non-empty — exclude mode fills newest-not-on-board
+   * first (new arrivals), then older continuum.
    */
   beforeUid?: number;
+  /**
+   * UIDs already on the triage board. Live IMAP skips these and fills the
+   * batch with newest matching mail not yet on the board, then older.
+   */
+  excludeUids?: number[];
   query?: string;
   /**
    * Override config lookback (days). Applied on the first batch only; ignored
-   * for append pages (beforeUid / offset > 0).
+   * for append pages (beforeUid / offset > 0 / excludeUids).
    * `null` or `≤0` = no day clamp (all-time / whole inbox for that query).
    */
   lookbackDays?: number | null;
@@ -118,6 +125,15 @@ export type ListInboxInput = {
   tabs?: GmailTab[];
   /** When scope=all or multiple tabs, max messages per tab (defaults to limit or config). */
   perTabLimit?: number;
+};
+
+/** Result of listMessages — messages plus paging signals for Load more. */
+export type ListMessagesResult = {
+  messages: MessageSummary[];
+  /** True when this page filled the requested per-tab/limit size. */
+  pageFull?: boolean;
+  /** True when Days lookback was applied to this fetch (opening window). */
+  usedLookback?: boolean;
 };
 
 export type GmailConnectionTestResult = {
@@ -178,7 +194,7 @@ export type MailboxProvider = {
   id: MailboxId;
   label: string;
   phase: "v1" | "experimental";
-  listMessages: (input: ListInboxInput) => Promise<MessageSummary[]>;
+  listMessages: (input: ListInboxInput) => Promise<ListMessagesResult>;
   getMessage: (messageId: string) => Promise<MessageDetail | null>;
   writes?: MailboxWriteOps;
   testConnection?: () => Promise<GmailConnectionTestResult>;

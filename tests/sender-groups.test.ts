@@ -625,7 +625,7 @@ describe("frontend by-sender helpers", () => {
     expect(src).toMatch(/Occasional senders/);
     expect(src).toMatch(/1–2 emails/);
     expect(src).toMatch(/runTriageBatch/);
-    expect(src).toMatch(/Load next/);
+    expect(src).toMatch(/Load more/);
     expect(src).toMatch(/Loaded \$\{loadedN\}/);
     expect(src).toMatch(/on board/);
     expect(src).toMatch(/data-group-delete/);
@@ -652,7 +652,7 @@ describe("frontend by-sender helpers", () => {
     expect(html).toMatch(/>Keep \/ Delete</);
     expect(html).toMatch(/id="board-sender"/);
     expect(html).toMatch(/id="btn-load-next-batch"/);
-    expect(html).toMatch(/Load next/);
+    expect(html).toMatch(/Load more/);
     expect(html).toMatch(/id="mailbox-stats"/);
     expect(html).toMatch(/Occasional senders/);
     expect(html).toMatch(/id="sender-selection-bar"/);
@@ -676,7 +676,9 @@ describe("frontend by-sender helpers", () => {
 
   it("fixture provider exposes Amazon listUnsubscribeUrl on promo", async () => {
     const gmail = createFixtureProvider("gmail");
-    const msgs = await gmail.listMessages({ scope: "promotions", limit: 100 });
+    const msgs = (
+      await gmail.listMessages({ scope: "promotions", limit: 100 })
+    ).messages;
     const amazonPromo = msgs.find((m) =>
       /store-news@amazon\.example\.com/i.test(m.from),
     );

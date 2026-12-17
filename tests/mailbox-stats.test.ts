@@ -117,7 +117,7 @@ describe("GET /api/mail/stats (fixture)", () => {
 });
 
 describe("cleanup assistant UI copy", () => {
-  it("exposes mailbox stats, Emails label, all-time Days, and Load next of ~unread", () => {
+  it("exposes mailbox stats, Emails label, all-time Days, and Load more of ~unread", () => {
     const html = readFileSync(join(process.cwd(), "public/index.html"), "utf8");
     const js = readFileSync(join(process.cwd(), "public/app.js"), "utf8");
     expect(html).toMatch(/id="mailbox-stats"/);
@@ -125,13 +125,13 @@ describe("cleanup assistant UI copy", () => {
     expect(html).toMatch(/>\s*Emails\s*</);
     expect(html).toMatch(/min="0"/);
     expect(html).toMatch(/placeholder="all"/);
-    expect(js).toMatch(/Loaded \$\{loadedN\}\$\{ofUnread\} · Load next/);
+    expect(js).toMatch(/Loaded \$\{loadedN\}\$\{ofUnread\} · Load more/);
     expect(js).toMatch(/of ~\$\{unreadEst\} unread/);
-    expect(js).toMatch(/Load next · \$\{lim\}/);
+    expect(js).toMatch(/Load more · \$\{lim\}/);
     expect(js).toMatch(/readLookbackDays/);
     expect(js).toMatch(/refreshMailboxStats/);
     expect(js).toMatch(/applyLookbackForBoardView/);
-    // Shared Load next is visible outside Sender Search only.
+    // Shared Load more is visible outside Sender Search only.
     expect(js).toMatch(/btn\.hidden = isFoot \? !inSender : false/);
   });
 });

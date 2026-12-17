@@ -1460,17 +1460,45 @@ function setBoardView(view) {
   void refreshMailboxStats();
 }
 
-function unreadEstimateForCopy() {
+/** Numeric unread estimate for selected tabs (or inbox fallback). */
+function unreadEstimateNumber() {
   const n = lastMailboxStats?.selectedUnread;
   if (typeof n === "number" && Number.isFinite(n) && n >= 0) {
-    const approx = lastMailboxStats?.approximate ? "≈" : "";
-    return `${approx}${Math.floor(n)}`;
+    return Math.floor(n);
   }
   const inbox = lastMailboxStats?.inboxUnread ?? lastConn?.inboxUnread;
-  if (typeof inbox === "number" && inbox >= 0) return `≈${Math.floor(inbox)}`;
+  if (typeof inbox === "number" && inbox >= 0) return Math.floor(inbox);
   const total = lastConn?.inboxCount;
-  if (typeof total === "number" && total > 0) return `≈${total}`;
+  if (typeof total === "number" && total > 0) return Math.floor(total);
   return null;
+}
+
+function unreadEstimateForCopy() {
+  const n = unreadEstimateNumber();
+  return n != null ? String(n) : null;
+}
+
+/** Min gmail-uid on the board — fallback Load more cursor. */
+function minBoardUid() {
+  let min = null;
+  for (const c of allCards) {
+    const m = /^gmail-uid-(\d+)$/.exec(String(c?.messageId || ""));
+    if (!m) continue;
+    const uid = Number(m[1]);
+    if (!Number.isFinite(uid) || uid <= 1) continue;
+    if (min == null || uid < min) min = uid;
+  }
+  return min;
+}
+
+/**
+ * Stats say thousands remain for this tab query — never claim UID exhaustion.
+ * Slack accounts for approximate SEARCH counts and mail already on the board.
+ */
+function statsSuggestMoreMail(loadedN) {
+  const unread = unreadEstimateNumber();
+  if (unread == null) return false;
+  return unread > loadedN + 25;
 }
 
 function syncLoadNextButton() {
@@ -1481,34 +1509,43 @@ function syncLoadNextButton() {
   const inSender = boardView === "sender";
   const unreadEst = unreadEstimateForCopy();
   const ofUnread = unreadEst != null ? ` of ~${unreadEst} unread` : "";
+  // Server hasMore, or unread stats still dwarf what we have loaded.
+  const moreAvailable =
+    triageHasMore || statsSuggestMoreMail(loadedN);
+  if (moreAvailable && !triageHasMore && !fetchBeforeUid) {
+    const minUid = minBoardUid();
+    if (minUid != null) fetchBeforeUid = minUid;
+    triageHasMore = true;
+  }
   // Do not require boardN > 0 — after bulk delete the board can be empty while
   // more mail still exists at the next offset.
-  const canLoad = triageHasMore && !busy;
+  const canLoad = moreAvailable && !busy;
   const exhausted =
-    !triageHasMore && (boardN > 0 || fetchOffset > 0) && !busy;
-  const showBatch = boardN > 0 || fetchOffset > 0 || fetchBeforeUid || triageHasMore;
+    !moreAvailable && (boardN > 0 || fetchOffset > 0) && !busy;
+  const showBatch =
+    boardN > 0 || fetchOffset > 0 || fetchBeforeUid || moreAvailable;
   const title = busy
     ? "Loading… wait until the current fetch finishes"
-    : triageHasMore
-      ? `Fetch the next ${lim} headers and continue cleanup (UID walk past the opening Days window when set)`
+    : moreAvailable
+      ? `Load more · next ${lim} (newest not on board, then older UID walk)`
       : exhausted
         ? "No more matching messages in the selected tabs — mailbox walk is empty"
-        : "Run Triage first, then Load next to continue the cleanup walk";
+        : "Run Triage first, then Load more to continue the cleanup walk";
   const label = busy
     ? "Loading…"
-    : triageHasMore
-      ? `Load next · ${lim}`
+    : moreAvailable
+      ? `Load more · ${lim}`
       : exhausted
         ? "No more in selected tabs"
-        : "Load next";
-  let statusText = `Emails ${lim} (raise up to 500). Triage loads one batch; Days is an optional first-window filter (empty = all-time). Load next walks older mail by UID.`;
+        : "Load more";
+  let statusText = `Emails ${lim} (raise up to 500). Triage loads one batch; Days is an optional first-window filter (empty = all-time). Load more fills newest not on board, then older by UID.`;
   if (busy && showBatch) {
     statusText = `Loading next ${lim}… · Loaded ${loadedN}${ofUnread} · on board ${boardN}`;
   } else if (exhausted) {
     statusText = `Loaded ${loadedN}${ofUnread} · on board ${boardN} · no more matching UIDs in selected tabs`;
-  } else if (boardN || fetchOffset > 0 || fetchBeforeUid) {
-    statusText = triageHasMore
-      ? `Loaded ${loadedN}${ofUnread} · Load next ${lim} · on board ${boardN}`
+  } else if (boardN || fetchOffset > 0 || fetchBeforeUid || moreAvailable) {
+    statusText = moreAvailable
+      ? `Loaded ${loadedN}${ofUnread} · Load more · next ${lim} · on board ${boardN}`
       : `Loaded ${loadedN}${ofUnread} · on board ${boardN} · end of selected tabs`;
   }
   for (const btn of loadMoreButtons) {
@@ -2622,8 +2659,18 @@ async function runTriageBatch({ accumulate }) {
     selectedBoardTabs = [activeBoardTab];
     persistSelectedBoardTabs();
   }
-  const offset = accumulate && !fetchBeforeUid ? fetchOffset : 0;
-  const beforeUid = accumulate && fetchBeforeUid ? fetchBeforeUid : undefined;
+  const excludeMessageIds = accumulate
+    ? allCards.map((c) => c.messageId).filter(isMailMessageId)
+    : [];
+  // Exclude-board fill prefers new arrivals; beforeUid is a fallback cursor.
+  const offset =
+    accumulate && !fetchBeforeUid && !excludeMessageIds.length
+      ? fetchOffset
+      : 0;
+  const beforeUid =
+    accumulate && !excludeMessageIds.length && fetchBeforeUid
+      ? fetchBeforeUid
+      : undefined;
   if (!accumulate) {
     fetchOffset = 0;
     fetchBeforeUid = null;
@@ -2634,6 +2681,9 @@ async function runTriageBatch({ accumulate }) {
     offset,
     accumulate: Boolean(accumulate),
     ...(beforeUid ? { beforeUid } : {}),
+    ...(excludeMessageIds.length
+      ? { excludeMessageIds }
+      : {}),
     ...(senderTabs?.length ? { tabs: senderTabs } : {}),
   };
   const tabLabel = senderTabs?.length
@@ -2647,9 +2697,11 @@ async function runTriageBatch({ accumulate }) {
     "system",
     accumulate
       ? `Loading next ${scope.limit} emails · (${
-          beforeUid
-            ? `before UID ${beforeUid}`
-            : `offset ${offset}`
+          excludeMessageIds.length
+            ? `skip ${excludeMessageIds.length} on board`
+            : beforeUid
+              ? `before UID ${beforeUid}`
+              : `offset ${offset}`
         }${senderTabs?.length ? `, ${tabLabel}` : ""})…`
       : senderTabs?.length
         ? `Cleanup: ${tabLabel} (${lookbackBit}, ${scope.limit} emails/tab)…`
@@ -2673,13 +2725,16 @@ async function runTriageBatch({ accumulate }) {
             .map(([k, v]) => `${k}:${v}`)
             .join(" · ")
         : "";
+      const more =
+        result.hasMore ||
+        statsSuggestMoreMail(Math.max(loaded, n));
       append(
         "agent",
         `${result.headline || "Triage complete"}\n${
           accumulate ? "Merged into board · " : ""
         }Emails ${batch}/${scope.limit} · on board ${n} · Loaded ${loaded}${ofUnread}${
-          result.hasMore
-            ? ` · Load next ${scope.limit}`
+          more
+            ? ` · Load more · next ${scope.limit}`
             : " · no more matching UIDs in selected tabs"
         }${counts ? ` (${counts})` : ""}.`,
       );
@@ -2693,13 +2748,19 @@ triageBtn.addEventListener("click", async () => {
 });
 
 async function onLoadMoreClick() {
-  if (!triageHasMore) {
+  const loadedN = Math.max(fetchOffset, allCards.length);
+  if (!triageHasMore && !statsSuggestMoreMail(loadedN)) {
     showToast(
       "No more matching messages in the selected tabs — mailbox walk is empty.",
       "warn",
     );
     return;
   }
+  if (!fetchBeforeUid) {
+    const minUid = minBoardUid();
+    if (minUid != null) fetchBeforeUid = minUid;
+  }
+  triageHasMore = true;
   await runTriageBatch({ accumulate: true });
 }
 for (const btn of loadMoreButtons) {

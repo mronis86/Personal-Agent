@@ -100,10 +100,12 @@ describe("fixture board diversity + gated deletes", () => {
     } as NodeJS.ProcessEnv);
     const mailOn = createMailServices(enabled);
     const actionsOn = createMailActions(enabled, mailOn);
-    const before = await mailOn.gmail.listMessages({
-      limit: 50,
-      scope: "all",
-    });
+    const before = (
+      await mailOn.gmail.listMessages({
+        limit: 50,
+        scope: "all",
+      })
+    ).messages;
     const del = await actionsOn.deleteMessages([
       {
         messageId: "msg_fixture_017",
@@ -113,18 +115,22 @@ describe("fixture board diversity + gated deletes", () => {
     ]);
     expect(del.ok).toBe(true);
     expect(del.results[0]?.ok).toBe(true);
-    const after = await mailOn.gmail.listMessages({
-      limit: 50,
-      scope: "all",
-    });
+    const after = (
+      await mailOn.gmail.listMessages({
+        limit: 50,
+        scope: "all",
+      })
+    ).messages;
     expect(after.length).toBe(before.length - 1);
 
     const undo = await actionsOn.undoLast();
     expect(undo.ok).toBe(true);
-    const restored = await mailOn.gmail.listMessages({
-      limit: 50,
-      scope: "all",
-    });
+    const restored = (
+      await mailOn.gmail.listMessages({
+        limit: 50,
+        scope: "all",
+      })
+    ).messages;
     expect(restored.length).toBe(before.length);
 
     const auditPath = join(enabled.stateDir, "audit.jsonl");

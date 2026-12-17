@@ -677,6 +677,7 @@ export function createAppServer(opts: {
             offset?: number;
             beforeUid?: number;
             accumulate?: boolean;
+            excludeMessageIds?: string[];
           };
           const result = await triage.triageMailbox(body.mailbox ?? "gmail", undefined, {
             lookbackDays: body.lookbackDays,
@@ -686,6 +687,7 @@ export function createAppServer(opts: {
             offset: body.offset,
             beforeUid: body.beforeUid,
             accumulate: body.accumulate,
+            excludeMessageIds: body.excludeMessageIds,
           });
           noteLiveFetchSuccess(
             result.fetchedCount ?? result.cards?.length ?? 0,
@@ -714,6 +716,7 @@ export function createAppServer(opts: {
             offset?: number;
             beforeUid?: number;
             accumulate?: boolean;
+            excludeMessageIds?: string[];
           };
 
           const taskId = randomUUID();
@@ -745,6 +748,7 @@ export function createAppServer(opts: {
                   offset: body.offset,
                   beforeUid: body.beforeUid,
                   accumulate: body.accumulate,
+                  excludeMessageIds: body.excludeMessageIds,
                 },
               );
               noteLiveFetchSuccess(

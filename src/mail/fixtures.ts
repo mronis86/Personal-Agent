@@ -5,6 +5,7 @@ import type {
   CleanupSuggestion,
   GmailTab,
   ListInboxInput,
+  ListMessagesResult,
   MailboxProvider,
   MailboxStatsInput,
   MailboxStatsResult,
@@ -616,7 +617,7 @@ export function createFixtureProvider(
         ? "Personal Gmail (fixture)"
         : "Work Outlook (fixture, experimental)",
     phase: mailbox === "gmail" ? "v1" : "experimental",
-    async listMessages(input: ListInboxInput): Promise<MessageSummary[]> {
+    async listMessages(input: ListInboxInput): Promise<ListMessagesResult> {
       // Fixture mode returns the full matching sample set for the selected tab(s).
       // Optional offset/limit support multi-batch accumulate tests.
       const scope = input.scope ?? "primary";
@@ -627,10 +628,20 @@ export function createFixtureProvider(
       // Fixture samples are small — only honor an explicit perTabLimit.
       const perTab = Math.max(1, input.perTabLimit ?? 1000);
       const offset = Math.max(0, Number(input.offset) || 0);
+      const exclude = new Set(
+        (input.excludeUids || [])
+          .map(Number)
+          .filter((u) => Number.isFinite(u) && u > 0),
+      );
       const all = messages
         .filter((m) => !trashed.has(m.id))
         .filter((m) => matches(m, input.query))
-        .map(toSummary);
+        .map(toSummary)
+        .filter((m) => {
+          if (!exclude.size) return true;
+          const uid = Number(/^gmail-uid-(\d+)$/.exec(m.id)?.[1] || 0);
+          return !uid || !exclude.has(uid);
+        });
 
       // Fixture samples stay complete by default (ignore tiny limits).
       // Offset > 0 enables multi-batch accumulate tests.
@@ -655,9 +666,14 @@ export function createFixtureProvider(
             ),
           );
         }
-        return out;
+        return { messages: out, pageFull: false, usedLookback: false };
       }
-      return applyPage(all.filter((m) => m.gmailTab === wanted));
+      const messagesOut = applyPage(all.filter((m) => m.gmailTab === wanted));
+      return {
+        messages: messagesOut,
+        pageFull: false,
+        usedLookback: false,
+      };
     },
     async getMessage(messageId: string): Promise<MessageDetail | null> {
       if (trashed.has(messageId)) return null;

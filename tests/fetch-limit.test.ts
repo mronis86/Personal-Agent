@@ -104,8 +104,8 @@ describe("live IMAP per-tab fetch limit (no leftover 50 cap)", () => {
 describe("fetch limit vs LLM batch size", () => {
   it("fixture provider always returns the full sample set for scope=all", async () => {
     const gmail = createFixtureProvider("gmail");
-    const tiny = await gmail.listMessages({ limit: 1, scope: "all" });
-    const huge = await gmail.listMessages({ limit: 999, scope: "all" });
+    const tiny = (await gmail.listMessages({ limit: 1, scope: "all" })).messages;
+    const huge = (await gmail.listMessages({ limit: 999, scope: "all" })).messages;
     expect(tiny.length).toBe(FIXTURES.length);
     expect(huge.length).toBe(FIXTURES.length);
   });

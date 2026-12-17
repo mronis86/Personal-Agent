@@ -223,7 +223,7 @@ describe("board actions stay in sync", () => {
       expect(victim).toBeTruthy();
       const beforeInbox = (
         await mail.gmail.listMessages({ limit: 100, scope: "all" })
-      ).length;
+      ).messages.length;
 
       const delRes = await fetch(`http://127.0.0.1:${port}/api/mail/delete`, {
         method: "POST",
@@ -253,7 +253,7 @@ describe("board actions stay in sync", () => {
       // IMAP/fixture inbox unchanged under dry-run.
       const afterInbox = (
         await mail.gmail.listMessages({ limit: 100, scope: "all" })
-      ).length;
+      ).messages.length;
       expect(afterInbox).toBe(beforeInbox);
 
       // Audit suppression still hides the card on re-triage.
