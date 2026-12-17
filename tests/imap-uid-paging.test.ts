@@ -170,7 +170,7 @@ describe("opening Days window vs append UID walk", () => {
     expect(isAppendPage({ offset: 0, beforeUid: 1 })).toBe(false);
   });
 
-  it("first page gmraw includes newer_than; append omits it", () => {
+  it("first page gmraw includes newer_than; append / all-time omit it", () => {
     const opening = buildTabSearchGmraw({
       tab: "Primary",
       lookbackDays: 14,
@@ -185,6 +185,14 @@ describe("opening Days window vs append UID walk", () => {
     });
     expect(append).not.toMatch(/newer_than/);
     expect(append).toBe("in:inbox category:primary");
+
+    // Opening page with Days cleared (Sender Search default) = all-time.
+    const allTime = buildTabSearchGmraw({
+      tab: "Primary",
+      lookbackDays: 0,
+    });
+    expect(allTime).not.toMatch(/newer_than/);
+    expect(allTime).toBe("in:inbox category:primary");
 
     const withQuery = buildTabSearchGmraw({
       tab: "Promotions",

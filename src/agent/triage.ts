@@ -481,7 +481,7 @@ export function createTriageTools(
     offset?: number;
     beforeUid?: number;
     query?: string;
-    lookbackDays?: number;
+    lookbackDays?: number | null;
     scope?: MailScope;
     tabs?: GmailTab[];
     perTabLimit?: number;
@@ -494,13 +494,18 @@ export function createTriageTools(
       const mailbox = input.mailbox ?? "gmail";
       const provider = mail.get(mailbox);
       const tabs = normalizeRequestedGmailTabs(input.tabs);
+      // Preserve explicit null/0 (all-time); only fall back when omitted.
+      const lookbackDays =
+        input.lookbackDays === undefined
+          ? config.MAIL_LOOKBACK_DAYS
+          : input.lookbackDays;
       const messages = await provider.listMessages({
         mailbox,
         limit: input.limit ?? resolveMailFetchLimit(config),
         offset: input.offset ?? 0,
         beforeUid: input.beforeUid,
         query: input.query,
-        lookbackDays: input.lookbackDays ?? config.MAIL_LOOKBACK_DAYS,
+        lookbackDays,
         scope: input.scope ?? config.MAIL_SCOPE,
         tabs: tabs.length ? tabs : undefined,
         perTabLimit: input.perTabLimit ?? config.MAIL_PER_TAB_LIMIT,
@@ -550,7 +555,7 @@ export function createTriageTools(
     mailbox: MailboxId = "gmail",
     onStage?: ProgressFn,
     opts?: {
-      lookbackDays?: number;
+      lookbackDays?: number | null;
       scope?: MailScope;
       /** Explicit Gmail tabs (Sender Search multi-select). */
       tabs?: GmailTab[];
@@ -573,7 +578,15 @@ export function createTriageTools(
     const accumulate =
       Boolean(opts?.accumulate) &&
       (fetchOffset > 0 || fetchBeforeUid != null);
-    const lookbackDays = opts?.lookbackDays ?? config.MAIL_LOOKBACK_DAYS;
+    // Explicit null/0 = all-time; omitted → config default.
+    const lookbackDays =
+      opts?.lookbackDays === undefined
+        ? config.MAIL_LOOKBACK_DAYS
+        : opts.lookbackDays;
+    const lookbackLabel =
+      lookbackDays != null && Number(lookbackDays) > 0
+        ? `${Math.floor(Number(lookbackDays))}d opening window`
+        : "all-time (no day clamp)";
     const tabs = normalizeRequestedGmailTabs(opts?.tabs);
     const tabToScope: Record<GmailTab, Exclude<MailScope, "all">> = {
       Primary: "primary",
@@ -609,16 +622,16 @@ export function createTriageTools(
       label: multiExplicit
         ? fetchBeforeUid != null || fetchOffset > 0
           ? `Loading more ${tabs.join(" + ")} (≤${fetchLimit}/tab, UID walk)…`
-          : `Scanning ${tabs.join(" + ")} (${lookbackDays}d opening window, ≤${fetchLimit}/tab)…`
+          : `Scanning ${tabs.join(" + ")} (${lookbackLabel}, ≤${fetchLimit}/tab)…`
         : scope === "all"
           ? fetchBeforeUid != null || fetchOffset > 0
             ? `Loading more Gmail tabs (≤${config.MAIL_PER_TAB_LIMIT}/tab, UID walk)…`
-            : `Scanning Gmail tabs (${lookbackDays}d opening window, ≤${config.MAIL_PER_TAB_LIMIT}/tab)…`
+            : `Scanning Gmail tabs (${lookbackLabel}, ≤${config.MAIL_PER_TAB_LIMIT}/tab)…`
           : fetchBeforeUid != null
             ? `Fetching next ${fetchLimit} (before UID ${fetchBeforeUid})…`
             : fetchOffset > 0
               ? `Fetching next ${fetchLimit} (offset ${fetchOffset})…`
-              : `Fetching Gmail ${scope} (${lookbackDays}d opening window, batch ${fetchLimit})…`,
+              : `Fetching Gmail ${scope} (${lookbackLabel}, page ${fetchLimit})…`,
       phase: "fetch",
       current: 0,
       total: 0,
@@ -1349,7 +1362,7 @@ export function createTriageTools(
     mailbox: MailboxId = "gmail",
     onStage?: ProgressFn,
     opts?: {
-      lookbackDays?: number;
+      lookbackDays?: number | null;
       scope?: MailScope;
       tabs?: GmailTab[];
       limit?: number;

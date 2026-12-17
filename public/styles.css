@@ -133,6 +133,30 @@ code { background: #e7e5e4; padding: 0.1rem 0.35rem; border-radius: 4px; }
   border-color: #fecaca;
   background: #fef2f2;
 }
+.mailbox-stats {
+  font-size: 0.8rem;
+  color: #0f766e;
+  border: 1px solid #99f6e4;
+  background: #f0fdfa;
+  border-radius: 8px;
+  padding: 0.25rem 0.55rem;
+  line-height: 1.35;
+  max-width: 42rem;
+}
+.mailbox-stats.is-approx::before {
+  content: none;
+}
+.inbox-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem 0.85rem;
+  align-items: center;
+  padding: 0.45rem 0.15rem 0.15rem;
+}
+.inbox-batch-bar .sender-load-more[hidden],
+.inbox-batch-bar .sender-batch-status[hidden] {
+  display: none !important;
+}
 .triage-controls {
   display: flex;
   flex-wrap: wrap;

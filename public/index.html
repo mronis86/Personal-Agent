@@ -29,6 +29,7 @@
           <div class="status-stack">
             <div id="status" class="status"></div>
             <div id="conn-status" class="conn-status" title="Gmail connection">Gmail: not tested</div>
+            <div id="mailbox-stats" class="mailbox-stats" title="Approximate mailbox counts for the selected tab(s)">Mailbox: —</div>
           </div>
           <div class="triage-controls">
             <div class="scope-seg" id="mail-scope-seg" role="group" aria-label="Triage scope">
@@ -38,17 +39,17 @@
               <button type="button" class="scope-btn" data-scope="updates">Updates</button>
               <button type="button" class="scope-btn" data-scope="all">All tabs</button>
             </div>
-            <label class="mini-field">
+            <label class="mini-field" title="Optional first-window filter for the opening Triage page only. Empty or 0 = all-time (no day clamp). Load more walks older mail by UID regardless. Sender Search defaults to all-time.">
               Days
-              <input id="mail-lookback" type="number" min="1" max="365" value="14" />
+              <input id="mail-lookback" type="number" min="0" max="365" value="14" placeholder="all" aria-label="Optional first-window days (empty = all-time)" />
             </label>
-            <label class="mini-field" title="Live header fetch per triage. Sender Search defaults to 200 (max 500). Not the LLM batch size.">
-              Fetch
-              <input id="mail-fetch-limit" type="number" min="1" max="500" value="200" aria-label="Mail fetch limit" />
+            <label class="mini-field" title="Page / batch size per Triage (max 500). First Triage loads one page; Load more continues the UID walk. Not the LLM batch size.">
+              Page
+              <input id="mail-fetch-limit" type="number" min="1" max="500" value="200" aria-label="Mail page / batch size" />
             </label>
             <div class="actions actions-primary">
               <button id="btn-test-gmail" type="button" class="secondary" title="IMAP read-only login check">Test Gmail</button>
-              <button id="btn-triage" type="button">Triage</button>
+              <button id="btn-triage" type="button" title="Fetch the next page of headers and triage">Triage</button>
               <button id="btn-digest" type="button" class="secondary">Digest</button>
               <button id="btn-undo" type="button" class="secondary" disabled title="Nothing to undo">Undo</button>
               <button id="btn-chat-toggle" type="button" class="secondary" aria-expanded="false" aria-controls="chat-drawer">Chat</button>
@@ -108,13 +109,20 @@
           <span id="sender-group-summary" class="sender-group-summary" hidden></span>
         </div>
 
+        <div id="inbox-batch-bar" class="inbox-batch-bar" aria-label="Batch cleanup progress">
+          <button type="button" id="btn-load-next-batch" class="sender-load-more" hidden disabled title="Fetch the next page and continue cleanup">
+            Load next
+          </button>
+          <span id="sender-batch-status" class="sender-batch-status" hidden></span>
+        </div>
+
         <div id="layout" class="layout">
           <div id="board-two" class="kanban kanban-two" aria-label="Keep vs Suggested delete">
             <section class="column" data-bucket="keep">
               <div class="column-heading">
                 <h3>Keep / Review <span class="col-count" id="count-keep">0</span></h3>
               </div>
-              <p class="column-hint">Not confidently junk — vet with Why, mark important, or move to delete.</p>
+              <p class="column-hint">Not confidently junk — vet with Why, mark important, or move to delete. Triage loads one page; Load next continues.</p>
               <div class="column-cards" id="col-Keep"></div>
             </section>
             <section class="column column-delete" data-bucket="delete">
@@ -128,17 +136,11 @@
           </div>
           <div id="board-sender" class="sender-board" aria-label="Sender Search groups" hidden>
             <p class="column-hint">
-              Cleanup mode: multi-select Gmail tabs (Primary, Social, Promotions; Updates optional), then Triage to fetch those via X-GM-RAW and accumulate into sender groups.
+              Cleanup assistant: multi-select Gmail tabs, Triage one page at a time, then <strong>Load next</strong> to walk older mail into the same brand/sender groups.
               Brand-level masters with nested subtypes; subtype or per-email select; expand to confirm; Trash-only delete with confirm.
-              Unsubscribe is link-first. <strong>Load more</strong> merges the next batch into the same brand/sender groups.
+              Unsubscribe is link-first.
               <em>Occasional senders</em> folds 1–2 email senders that aren’t clear cleanup into one bottom group.
             </p>
-            <div class="sender-batch-bar sender-batch-bar-top">
-              <button type="button" id="btn-load-next-batch" class="sender-load-more" hidden disabled title="Fetch the next batch and merge into the same brand/sender groups">
-                Load more
-              </button>
-              <span id="sender-batch-status" class="sender-batch-status" hidden></span>
-            </div>
             <div id="sender-selection-bar" class="sender-selection-bar" hidden>
               <span id="sender-selection-count">0 selected</span>
               <button type="button" id="btn-sender-delete-selected" class="danger" disabled>Delete selected 0</button>
@@ -147,8 +149,8 @@
             </div>
             <div id="sender-group-list" class="sender-group-list"></div>
             <div id="sender-batch-bar-foot" class="sender-batch-bar sender-batch-bar-foot" hidden>
-              <button type="button" id="btn-load-next-batch-foot" class="sender-load-more" hidden disabled title="Fetch the next batch and merge into the same brand/sender groups">
-                Load more
+              <button type="button" id="btn-load-next-batch-foot" class="sender-load-more" hidden disabled title="Fetch the next page and continue cleanup">
+                Load next
               </button>
               <span id="sender-batch-status-foot" class="sender-batch-status" hidden></span>
             </div>

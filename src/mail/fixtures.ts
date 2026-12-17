@@ -1,10 +1,14 @@
 import { normalizeRequestedGmailTabs, scopeToTab } from "./categories.js";
 import { gmailTabFromLabels } from "./gmail-labels.js";
+import { aggregateTabStats } from "./mailbox-stats.js";
 import type {
   CleanupSuggestion,
   GmailTab,
   ListInboxInput,
   MailboxProvider,
+  MailboxStatsInput,
+  MailboxStatsResult,
+  MailboxTabStat,
   MessageDetail,
   MessageSummary,
   TrashMoveResult,
@@ -662,12 +666,50 @@ export function createFixtureProvider(
       return { ...found, ...toSummary(found), bodyText: found.bodyText, to: found.to };
     },
     async testConnection() {
+      const live = messages.filter((m) => !trashed.has(m.id));
       return {
         ok: true,
-        inboxCount: messages.filter((m) => !trashed.has(m.id)).length,
+        inboxCount: live.length,
+        inboxUnread: live.filter((m) => m.unread).length,
         trashPath: "[Gmail]/Trash",
         host: "fixture",
         user: "fixture@example.com",
+      };
+    },
+    async getMailboxStats(
+      input?: MailboxStatsInput,
+    ): Promise<MailboxStatsResult> {
+      const live = messages.filter((m) => !trashed.has(m.id));
+      const explicit = normalizeRequestedGmailTabs(input?.tabs);
+      const scope = input?.scope ?? "primary";
+      let resolvedTabs: GmailTab[] = explicit;
+      if (!resolvedTabs.length) {
+        const mapped = scopeToTab(scope);
+        resolvedTabs =
+          mapped === "all"
+            ? ["Primary", "Promotions", "Social", "Updates"]
+            : [mapped];
+      }
+      const tabStats: MailboxTabStat[] = resolvedTabs.map((tab) => {
+        const rows = live.filter((m) => (m.gmailTab ?? null) === tab);
+        return {
+          tab,
+          total: rows.length,
+          unread: rows.filter((m) => m.unread).length,
+          approximate: false,
+        };
+      });
+      const agg = aggregateTabStats(tabStats);
+      return {
+        ok: true,
+        inboxTotal: live.length,
+        inboxUnread: live.filter((m) => m.unread).length,
+        tabs: tabStats,
+        selectedTotal: agg.selectedTotal,
+        selectedUnread: agg.selectedUnread,
+        approximate: false,
+        note: "Fixture counts are exact for the sample set.",
+        source: "fixture",
       };
     },
     writes: {
