@@ -21,6 +21,7 @@ import {
   type SenderGroup,
   type SenderSubtype,
 } from "../mail/sender-groups.js";
+import { messageIdsToUids } from "../mail/gmail-imap.js";
 import type { MailServices } from "../mail/index.js";
 import type {
   CleanupSuggestion,
@@ -129,12 +130,22 @@ export type TriageResult = {
  * Whether the IMAP/fixture page was full — use the pre-suppress listed set so
  * mid-session Trash does not flip hasMore to false and hide Load more.
  * Multi-tab: any single tab that filled `pageLimit` means more may remain.
+ *
+ * Opening Days lookback never means mailbox end — Load more drops Days and
+ * walks older. Prefer explicit `pageFull` from the IMAP UID collector when set.
  */
 export function computeBatchHasMore(opts: {
   listedMessages: Array<{ gmailTab?: GmailTab | string | null }>;
   pageLimit: number;
   multiTab: boolean;
+  /** IMAP collector filled the requested page after exclude/ceiling walk. */
+  pageFull?: boolean;
+  /** Days was applied on this opening page — older mail may still exist. */
+  usedOpeningLookback?: boolean;
 }): boolean {
+  if (opts.pageFull === true) return true;
+  // Short opening Days window must not hide Load more while thousands remain.
+  if (opts.usedOpeningLookback) return true;
   const pageLimit = Math.max(1, Number(opts.pageLimit) || 1);
   const listed = opts.listedMessages || [];
   if (!listed.length) return false;
@@ -480,6 +491,7 @@ export function createTriageTools(
     limit?: number;
     offset?: number;
     beforeUid?: number;
+    excludeUids?: number[];
     query?: string;
     lookbackDays?: number | null;
     scope?: MailScope;
@@ -499,18 +511,28 @@ export function createTriageTools(
         input.lookbackDays === undefined
           ? config.MAIL_LOOKBACK_DAYS
           : input.lookbackDays;
-      const messages = await provider.listMessages({
+      const listed = await provider.listMessages({
         mailbox,
         limit: input.limit ?? resolveMailFetchLimit(config),
         offset: input.offset ?? 0,
         beforeUid: input.beforeUid,
+        excludeUids: input.excludeUids,
         query: input.query,
         lookbackDays,
         scope: input.scope ?? config.MAIL_SCOPE,
         tabs: tabs.length ? tabs : undefined,
         perTabLimit: input.perTabLimit ?? config.MAIL_PER_TAB_LIMIT,
       });
-      return { ok: true, effect: "read", data: { mailbox, messages } };
+      return {
+        ok: true,
+        effect: "read",
+        data: {
+          mailbox,
+          messages: listed.messages,
+          pageFull: listed.pageFull,
+          usedLookback: listed.usedLookback,
+        },
+      };
     },
   };
 
@@ -522,7 +544,7 @@ export function createTriageTools(
       needsApproval: false,
       async execute(input) {
         const mailbox = input.mailbox ?? "gmail";
-        const messages = await mail.get(mailbox).listMessages({
+        const listed = await mail.get(mailbox).listMessages({
           limit: input.limit ?? resolveMailFetchLimit(config),
         });
         return {
@@ -530,7 +552,7 @@ export function createTriageTools(
           effect: "read",
           data: {
             mutatesMailbox: false,
-            suggestions: heuristicCleanup(messages),
+            suggestions: heuristicCleanup(listed.messages),
           },
         };
       },
@@ -566,6 +588,8 @@ export function createTriageTools(
       beforeUid?: number;
       /** Merge this batch into the existing saved board (same brand/sender groups). */
       accumulate?: boolean;
+      /** Skip these message ids (already on the board). */
+      excludeMessageIds?: string[];
     },
   ): Promise<TriageResult> {
     // Fetch limit ≠ LLM batch size. Fixture mode always loads the full sample set.
@@ -575,9 +599,20 @@ export function createTriageTools(
       opts?.beforeUid != null && Number(opts.beforeUid) > 1
         ? Math.floor(Number(opts.beforeUid))
         : undefined;
-    const accumulate =
-      Boolean(opts?.accumulate) &&
-      (fetchOffset > 0 || fetchBeforeUid != null);
+    // Board UIDs to skip so Load more / re-fill prefers new arrivals then older.
+    const boardExcludeUids = messageIdsToUids(
+      opts?.excludeMessageIds?.length
+        ? opts.excludeMessageIds
+        : (opts?.accumulate ? getLatestBoard()?.cards ?? [] : []).map(
+            (c) => c.messageId,
+          ),
+    );
+    const excludeUids = boardExcludeUids.length
+      ? boardExcludeUids
+      : undefined;
+    // Client Load more always accumulates; do not require beforeUid/exclude
+    // (opening Days may have been empty while all-time mail remains).
+    const accumulate = Boolean(opts?.accumulate);
     // Explicit null/0 = all-time; omitted → config default.
     const lookbackDays =
       opts?.lookbackDays === undefined
@@ -608,6 +643,7 @@ export function createTriageTools(
       fetchLimit,
       fetchOffset,
       fetchBeforeUid,
+      excludeUids: excludeUids?.length ?? 0,
       accumulate,
       lookbackDays,
       scope,
@@ -645,13 +681,27 @@ export function createTriageTools(
       : fetchLimit;
     const multiTab = classicAllTabs || tabs.length > 1;
 
+    // Exclude-board fill: newest not-on-board first (ignore beforeUid clamp so
+    // new arrivals above the prior min UID are included). Otherwise prefer
+    // beforeUid over count offset for truncated SEARCH.
+    // Load more / accumulate always drops Days (all-time UID walk).
+    const listLookback =
+      accumulate ||
+      excludeUids ||
+      fetchBeforeUid != null ||
+      fetchOffset > 0
+        ? null
+        : lookbackDays;
     const listed = await runTool(listInbox, {
       mailbox,
       limit: fetchLimit,
-      // When a UID cursor is present, do not also skip by count.
-      offset: fetchBeforeUid != null ? 0 : fetchOffset,
-      beforeUid: fetchBeforeUid,
-      lookbackDays,
+      offset:
+        excludeUids || fetchBeforeUid != null || accumulate
+          ? 0
+          : fetchOffset,
+      beforeUid: excludeUids ? undefined : fetchBeforeUid,
+      excludeUids,
+      lookbackDays: listLookback,
       scope,
       tabs: tabs.length ? tabs : undefined,
       perTabLimit: pageLimit,
@@ -660,14 +710,21 @@ export function createTriageTools(
       throw new Error(listed.error || "list_inbox failed");
     }
 
-    const listedMessages = (listed.data as { messages: MessageSummary[] })
-      .messages;
+    const listedData = listed.data as {
+      messages: MessageSummary[];
+      pageFull?: boolean;
+      usedLookback?: boolean;
+    };
+    const listedMessages = listedData.messages;
     // Pagination must use the pre-suppress listed page (UID window size).
     const listedCount = listedMessages.length;
+    const usedOpeningLookback = Boolean(listedData.usedLookback);
     const pageHasMore = computeBatchHasMore({
       listedMessages,
       pageLimit,
       multiTab,
+      pageFull: listedData.pageFull,
+      usedOpeningLookback,
     });
     // Hide messages already moved to Trash (or dry-run trashed) until undo/restore.
     const suppressed = readSuppressedTrashIds();
@@ -1369,6 +1426,7 @@ export function createTriageTools(
       offset?: number;
       beforeUid?: number;
       accumulate?: boolean;
+      excludeMessageIds?: string[];
     },
   ): Promise<TriageResult> => {
     const result = await triageMailbox(mailbox, onStage, opts);

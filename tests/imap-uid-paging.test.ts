@@ -162,12 +162,13 @@ describe("collectUidsForPage (truncated SEARCH + Load more)", () => {
 });
 
 describe("opening Days window vs append UID walk", () => {
-  it("isAppendPage only after offset or beforeUid", () => {
+  it("isAppendPage only after offset, beforeUid, or excludeUids", () => {
     expect(isAppendPage({})).toBe(false);
     expect(isAppendPage({ offset: 0 })).toBe(false);
     expect(isAppendPage({ offset: 200 })).toBe(true);
     expect(isAppendPage({ beforeUid: 5801 })).toBe(true);
     expect(isAppendPage({ offset: 0, beforeUid: 1 })).toBe(false);
+    expect(isAppendPage({ excludeUids: [10, 11] })).toBe(true);
   });
 
   it("first page gmraw includes newer_than; append / all-time omit it", () => {
@@ -238,5 +239,88 @@ describe("opening Days window vs append UID walk", () => {
     expect(append.uids).toHaveLength(200);
     expect(append.pageFull).toBe(true);
     expect(Math.max(...append.uids)).toBeLessThan(priorMin);
+  });
+
+  it("beforeUid that filters an entire truncated SEARCH window still walks older", async () => {
+    // Gmail often re-returns the newest window even when a UID ceiling was
+    // requested. Old code treated added===0 as exhausted → false end.
+    const all = ascendingUids(6000);
+    const newestWindow = all.filter((u) => u >= 5751); // 250 newest
+    const search = async (uidCeiling: number | undefined) => {
+      if (uidCeiling == null || uidCeiling >= 6000) {
+        return pageUidsAscending(newestWindow, 250, 0);
+      }
+      // Honor ceiling once the walker advances past the newest window.
+      return pageUidsAscending(
+        all.filter((u) => u <= uidCeiling),
+        250,
+        0,
+      );
+    };
+
+    const priorMin = 5801;
+    const page = await collectUidsForPage({
+      limit: 200,
+      beforeUid: priorMin,
+      searchRound: search,
+    });
+    expect(page.uids).toHaveLength(200);
+    expect(page.pageFull).toBe(true);
+    expect(Math.max(...page.uids)).toBeLessThan(priorMin);
+  });
+});
+
+describe("exclude-board new-then-older fill", () => {
+  it("skips board UIDs and fills with new arrivals then older mail", async () => {
+    // Board had 10 (5991..6000), deleted 3 → 7 remain on board.
+    // Next fetch of 10 should take new arrivals 6001..6005 first, then older
+    // holes / continuum below the board (not re-pull the 7).
+    const all = ascendingUids(6005);
+    const onBoard = [5991, 5992, 5994, 5996, 5997, 5999, 6000]; // 7 remain
+    const page = await collectUidsForPage({
+      limit: 10,
+      excludeUids: onBoard,
+      searchRound: truncatedSearch(all, 250),
+    });
+    expect(page.uids).toHaveLength(10);
+    expect(page.pageFull).toBe(true);
+    for (const u of onBoard) {
+      expect(page.uids).not.toContain(u);
+    }
+    // Newest not-on-board first: 6001..6005 plus deleted holes 5998,5995,5993
+    // and/or older below 5991.
+    expect(page.uids.filter((u) => u > 6000).sort((a, b) => a - b)).toEqual([
+      6001, 6002, 6003, 6004, 6005,
+    ]);
+    const olderOrHoles = page.uids.filter((u) => u <= 6000);
+    expect(olderOrHoles).toHaveLength(5);
+    expect(olderOrHoles.every((u) => !onBoard.includes(u))).toBe(true);
+  });
+
+  it("hasMore stays true after a short opening Days page", () => {
+    // Days window only had 47 matches; all-time unread is thousands.
+    expect(
+      computeBatchHasMore({
+        listedMessages: Array.from({ length: 47 }, () => ({
+          gmailTab: "Primary",
+        })),
+        pageLimit: 200,
+        multiTab: false,
+        usedOpeningLookback: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("pageFull from IMAP collector forces hasMore even if listed is short", () => {
+    expect(
+      computeBatchHasMore({
+        listedMessages: Array.from({ length: 12 }, () => ({
+          gmailTab: "Primary",
+        })),
+        pageLimit: 200,
+        multiTab: false,
+        pageFull: true,
+      }),
+    ).toBe(true);
   });
 });

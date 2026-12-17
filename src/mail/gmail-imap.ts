@@ -19,6 +19,7 @@ import type {
   GmailConnectionTestResult,
   GmailTab,
   ListInboxInput,
+  ListMessagesResult,
   MailScope,
   MailboxProvider,
   MailboxStatsInput,
@@ -86,18 +87,41 @@ function lookbackSince(days: number): Date {
 
 /**
  * Days lookback applies to the *first* batch window only. Load more / append
- * pages walk older mail with a UID ceiling and must not re-clamp to Days.
+ * pages walk older mail with a UID ceiling (or exclude-board fill) and must
+ * not re-clamp to Days.
  */
 export function isAppendPage(input: {
   offset?: number;
   beforeUid?: number;
+  excludeUids?: Iterable<number>;
 }): boolean {
   const offset = Math.max(0, Number(input.offset) || 0);
   const beforeUid =
     input.beforeUid != null && Number(input.beforeUid) > 1
       ? Math.floor(Number(input.beforeUid))
       : undefined;
-  return offset > 0 || beforeUid != null;
+  let excludeCount = 0;
+  if (input.excludeUids) {
+    for (const u of input.excludeUids) {
+      if (Number(u) > 0) {
+        excludeCount += 1;
+        break;
+      }
+    }
+  }
+  return offset > 0 || beforeUid != null || excludeCount > 0;
+}
+
+/** Parse gmail-uid-N message ids into numeric UIDs. */
+export function messageIdsToUids(ids: Iterable<string>): number[] {
+  const out: number[] = [];
+  for (const id of ids) {
+    const m = /^gmail-uid-(\d+)$/.exec(String(id || ""));
+    if (!m) continue;
+    const uid = Number(m[1]);
+    if (Number.isFinite(uid) && uid > 0) out.push(uid);
+  }
+  return out;
 }
 
 /** Build Gmail X-GM-RAW query for a tab; omit newer_than when lookback is null. */
@@ -236,12 +260,20 @@ export function pageUidsAscending(
  * Collect enough matching UIDs for offset+limit by walking descending UID
  * ceilings. Gmail X-GM-RAW SEARCH often returns only a newest partial set; a
  * single search + count offset then falsely looks exhausted after one page.
+ *
+ * `excludeUids` skips UIDs already on the board so the batch fills with newest
+ * matching mail not yet pulled (new arrivals first), then older continuum.
+ *
+ * When a SEARCH round returns only UIDs filtered by beforeUid/ceiling/exclude,
+ * advance the ceiling and keep walking — do not treat that as mailbox end.
  */
 export async function collectUidsForPage(opts: {
   limit: number;
   offset?: number;
   /** Exclusive upper bound — only UIDs strictly below this (Load more cursor). */
   beforeUid?: number;
+  /** Skip these UIDs (already on the board). */
+  excludeUids?: Iterable<number>;
   maxRounds?: number;
   searchRound: (uidCeiling: number | undefined) => Promise<number[]>;
 }): Promise<{ uids: number[]; pageFull: boolean }> {
@@ -252,12 +284,20 @@ export async function collectUidsForPage(opts: {
     opts.beforeUid != null && Number(opts.beforeUid) > 1
       ? Math.floor(Number(opts.beforeUid))
       : undefined;
+  const exclude = new Set<number>();
+  if (opts.excludeUids) {
+    for (const raw of opts.excludeUids) {
+      const u = Number(raw);
+      if (Number.isFinite(u) && u > 0) exclude.add(Math.floor(u));
+    }
+  }
 
   let ceiling: number | undefined =
     beforeUid != null ? beforeUid - 1 : undefined;
   const seen = new Set<number>();
   const collected: number[] = [];
   const maxRounds = Math.max(1, opts.maxRounds ?? 64);
+  let prevFingerprint = "";
 
   for (let round = 0; round < maxRounds; round++) {
     const foundRaw = await opts.searchRound(ceiling);
@@ -268,10 +308,12 @@ export async function collectUidsForPage(opts: {
 
     if (!found.length) break;
 
+    const fingerprint = `${found[0]}:${found[found.length - 1]}:${found.length}`;
     let added = 0;
     for (const u of found) {
       if (beforeUid != null && u >= beforeUid) continue;
       if (ceiling != null && u > ceiling) continue;
+      if (exclude.has(u)) continue;
       if (seen.has(u)) continue;
       seen.add(u);
       collected.push(u);
@@ -280,13 +322,29 @@ export async function collectUidsForPage(opts: {
     collected.sort((a, b) => a - b);
 
     if (collected.length >= need) break;
-    if (added === 0) break;
 
     const minFound = found[0]!;
     if (minFound <= 1) break;
-    const nextCeiling = minFound - 1;
+
+    // SEARCH ignored the ceiling / returned the same newest window again, or
+    // every UID was filtered (beforeUid / exclude). Lower the ceiling below
+    // this window and continue — do not false-exhaust.
+    let nextCeiling = minFound - 1;
+    if (added === 0 || fingerprint === prevFingerprint) {
+      if (ceiling !== undefined && nextCeiling >= ceiling) {
+        // Force past the stagnant window even when min does not drop.
+        nextCeiling = ceiling - 1;
+      }
+      if (nextCeiling < 1) break;
+      if (ceiling !== undefined && nextCeiling >= ceiling) break;
+      ceiling = nextCeiling;
+      prevFingerprint = fingerprint;
+      continue;
+    }
+
     if (ceiling !== undefined && nextCeiling >= ceiling) break;
     ceiling = nextCeiling;
+    prevFingerprint = fingerprint;
   }
 
   const uids = pageUidsAscending(collected, limit, offset);
@@ -486,18 +544,24 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
     query?: string,
     offset = 0,
     beforeUid?: number,
-  ): Promise<number[]> {
-    // Prefer beforeUid cursor (offset 0) so Load more does not re-skip a
-    // truncated SEARCH window by count.
-    const useBefore = beforeUid != null && beforeUid > 1;
-    const { uids } = await collectUidsForPage({
+    excludeUids?: number[],
+  ): Promise<{ uids: number[]; pageFull: boolean }> {
+    const exclude = (excludeUids || [])
+      .map(Number)
+      .filter((u) => Number.isFinite(u) && u > 0);
+    // Exclude-board mode: newest not-on-board first (new arrivals), then older.
+    // Do not also clamp with beforeUid — that would skip new arrivals above the
+    // prior page min.
+    const useExclude = exclude.length > 0;
+    const useBefore = !useExclude && beforeUid != null && beforeUid > 1;
+    return collectUidsForPage({
       limit,
-      offset: useBefore ? 0 : offset,
+      offset: useBefore || useExclude ? 0 : offset,
       beforeUid: useBefore ? beforeUid : undefined,
+      excludeUids: useExclude ? exclude : undefined,
       searchRound: (uidCeiling) =>
         searchMatchingUids(client, tab, lookbackDays, query, uidCeiling),
     });
-    return uids;
   }
 
   function toSummary(
@@ -712,7 +776,7 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
       }
     },
 
-    async listMessages(input: ListInboxInput): Promise<MessageSummary[]> {
+    async listMessages(input: ListInboxInput): Promise<ListMessagesResult> {
       const scope = resolveScope(input);
       const lookbackDays = resolveLookbackDays(input);
       const tabs = resolveTabs(input);
@@ -735,15 +799,21 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
         input.beforeUid != null && Number(input.beforeUid) > 1
           ? Math.floor(Number(input.beforeUid))
           : undefined;
-      // Opening page: Days + limit. Append pages: UID ceiling only (no newer_than).
-      const effectiveLookback = isAppendPage({ offset, beforeUid })
-        ? null
-        : lookbackDays;
+      const excludeUids = (input.excludeUids || [])
+        .map(Number)
+        .filter((u) => Number.isFinite(u) && u > 0);
+      // Opening page: Days + limit. Append pages: UID walk / exclude-board (no newer_than).
+      const usedLookback =
+        !isAppendPage({ offset, beforeUid, excludeUids }) &&
+        lookbackDays != null &&
+        lookbackDays > 0;
+      const effectiveLookback = usedLookback ? lookbackDays : null;
 
       return withInboxReadOnly(async (client) => {
         const uidTab = new Map<number, GmailTab>();
+        let anyPageFull = false;
         for (const tab of tabs) {
-          const uids = await searchTabUids(
+          const { uids, pageFull } = await searchTabUids(
             client,
             tab,
             effectiveLookback,
@@ -751,7 +821,9 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
             input.query,
             offset,
             beforeUid,
+            excludeUids.length ? excludeUids : undefined,
           );
+          if (pageFull) anyPageFull = true;
           for (const uid of uids) {
             // First tab wins if a message somehow matches multiple searches.
             if (!uidTab.has(uid)) uidTab.set(uid, tab);
@@ -759,7 +831,13 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
         }
 
         const allUids = [...uidTab.keys()].sort((a, b) => a - b);
-        if (!allUids.length) return [];
+        if (!allUids.length) {
+          return {
+            messages: [],
+            pageFull: false,
+            usedLookback,
+          };
+        }
 
         const out: MessageSummary[] = [];
         for await (const msg of client.fetch(
@@ -791,7 +869,12 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
           }
         }
         out.sort((a, b) => (a.receivedAt < b.receivedAt ? 1 : -1));
-        return out;
+        // Single-tab: pageFull from SEARCH. Multi-tab: any tab that filled.
+        // Also treat a full combined page as full when only one tab was queried.
+        const pageFull =
+          anyPageFull ||
+          (tabs.length <= 1 && out.length >= perTabLimit);
+        return { messages: out, pageFull, usedLookback };
       });
     },
 

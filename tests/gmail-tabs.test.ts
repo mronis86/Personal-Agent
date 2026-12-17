@@ -12,21 +12,24 @@ import { createFixtureProvider } from "../src/mail/fixtures.js";
 describe("gmail tab-first triage", () => {
   it("defaults fixture primary scope to Primary-tab mail only", async () => {
     const gmail = createFixtureProvider("gmail");
-    const primary = await gmail.listMessages({ scope: "primary" });
+    const primary = (await gmail.listMessages({ scope: "primary" })).messages;
     expect(primary.length).toBeGreaterThan(5);
     expect(primary.every((m) => m.gmailTab === "Primary")).toBe(true);
 
-    const promotions = await gmail.listMessages({ scope: "promotions" });
+    const promotions = (await gmail.listMessages({ scope: "promotions" }))
+      .messages;
     expect(promotions.every((m) => m.gmailTab === "Promotions")).toBe(true);
     expect(promotions.length).toBeGreaterThan(3);
   });
 
   it("explicit tabs multi-select returns only those tabs", async () => {
     const gmail = createFixtureProvider("gmail");
-    const mixed = await gmail.listMessages({
-      tabs: ["Primary", "Promotions", "Social"],
-      limit: 200,
-    });
+    const mixed = (
+      await gmail.listMessages({
+        tabs: ["Primary", "Promotions", "Social"],
+        limit: 200,
+      })
+    ).messages;
     expect(mixed.length).toBeGreaterThan(5);
     expect(
       mixed.every((m) =>
@@ -37,10 +40,12 @@ describe("gmail tab-first triage", () => {
     expect(mixed.some((m) => m.gmailTab === "Promotions")).toBe(true);
     expect(mixed.every((m) => m.gmailTab !== "Updates")).toBe(true);
 
-    const marketingAlias = await gmail.listMessages({
-      // normalizeRequestedGmailTabs maps Marketing → Promotions
-      tabs: ["Marketing"] as unknown as ["Promotions"],
-    });
+    const marketingAlias = (
+      await gmail.listMessages({
+        // normalizeRequestedGmailTabs maps Marketing → Promotions
+        tabs: ["Marketing"] as unknown as ["Promotions"],
+      })
+    ).messages;
     expect(
       marketingAlias.every((m) => m.gmailTab === "Promotions"),
     ).toBe(true);

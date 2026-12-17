@@ -30,6 +30,30 @@ describe("computeBatchHasMore (Load more gating)", () => {
     ).toBe(false);
   });
 
+  it("short opening Days page ⇒ hasMore (Load more walks past Days)", () => {
+    expect(
+      computeBatchHasMore({
+        listedMessages: Array.from({ length: 47 }, () => ({
+          gmailTab: "Primary",
+        })),
+        pageLimit: 200,
+        multiTab: false,
+        usedOpeningLookback: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("empty opening Days page ⇒ hasMore so Load more can try all-time", () => {
+    expect(
+      computeBatchHasMore({
+        listedMessages: [],
+        pageLimit: 200,
+        multiTab: false,
+        usedOpeningLookback: true,
+      }),
+    ).toBe(true);
+  });
+
   it("does not use post-suppress card count — listed 200 still hasMore if pageLimit 200", () => {
     // Regression: old code used cards.length after Trash filter, so 150 on
     // board after deleting 50 of a full 200 page wrongly set hasMore=false.
@@ -100,13 +124,15 @@ describe("computeBatchHasMore (Load more gating)", () => {
 });
 
 describe("Load more UI guards", () => {
-  it("enables Load next without requiring boardN > 0; explains exhaustion", () => {
+  it("enables Load more without requiring boardN > 0; explains exhaustion", () => {
     const js = readFileSync(join(process.cwd(), "public/app.js"), "utf8");
-    expect(js).toMatch(/triageHasMore && !busy/);
+    expect(js).toMatch(/moreAvailable && !busy/);
     expect(js).not.toMatch(/triageHasMore && !busy && boardN > 0/);
-    expect(js).toMatch(/Load next · \$\{lim\}/);
-    expect(js).toMatch(/Loaded \$\{loadedN\}\$\{ofUnread\} · Load next/);
+    expect(js).toMatch(/Load more · \$\{lim\}/);
+    expect(js).toMatch(/Loaded \$\{loadedN\}\$\{ofUnread\} · Load more/);
     expect(js).toMatch(/no more matching UIDs in selected tabs|No more in selected tabs/);
+    expect(js).toMatch(/statsSuggestMoreMail/);
+    expect(js).toMatch(/excludeMessageIds/);
     // Must not blame the opening Days window when the UID walk is empty.
     expect(js).not.toMatch(/no more in selected tabs for this Days window/);
     expect(js).not.toMatch(/widen Days to include older mail/);

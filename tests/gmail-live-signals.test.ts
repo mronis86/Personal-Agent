@@ -112,7 +112,7 @@ describe("gmail live classification signals", () => {
       WRITE_DRY_RUN: "true",
     } as NodeJS.ProcessEnv);
     const mail = createMailServices(config);
-    const before = await mail.gmail.listMessages({ limit: 50 });
+    const before = (await mail.gmail.listMessages({ limit: 50 })).messages;
     const actions = createMailActions(config, mail);
     const del = await actions.deleteMessages([
       {
@@ -124,7 +124,7 @@ describe("gmail live classification signals", () => {
     expect(del.ok).toBe(true);
     expect(del.dryRun).toBe(true);
     expect(del.results[0]?.dryRun).toBe(true);
-    const after = await mail.gmail.listMessages({ limit: 50 });
+    const after = (await mail.gmail.listMessages({ limit: 50 })).messages;
     // Dry-run must not remove messages even in fixture provider.
     expect(after.length).toBe(before.length);
   });

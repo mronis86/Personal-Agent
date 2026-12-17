@@ -3,6 +3,7 @@ import type { AppConfig } from "../config.js";
 import { log } from "../logger.js";
 import type {
   ListInboxInput,
+  ListMessagesResult,
   MailboxProvider,
   MessageDetail,
   MessageSummary,
@@ -39,7 +40,7 @@ export function createOutlookWebProvider(config: AppConfig): MailboxProvider {
     id: "outlook-web",
     label: "Work Outlook Web (experimental, read-only scrape)",
     phase: "experimental",
-    async listMessages(input: ListInboxInput): Promise<MessageSummary[]> {
+    async listMessages(input: ListInboxInput): Promise<ListMessagesResult> {
       if (!config.OUTLOOK_ENABLED) {
         throw new Error(
           "Outlook is disabled. Set OUTLOOK_ENABLED=true after reading docs/outlook-policy.md.",
@@ -83,7 +84,11 @@ export function createOutlookWebProvider(config: AppConfig): MailboxProvider {
             await page.waitForTimeout(config.MAIL_FETCH_DELAY_MS);
           }
         }
-        return out;
+        return {
+          messages: out,
+          pageFull: out.length >= limit,
+          usedLookback: false,
+        };
       });
     },
     async getMessage(messageId: string): Promise<MessageDetail | null> {
