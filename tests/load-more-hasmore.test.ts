@@ -100,12 +100,12 @@ describe("computeBatchHasMore (Load more gating)", () => {
 });
 
 describe("Load more UI guards", () => {
-  it("enables Load more without requiring boardN > 0; explains exhaustion", () => {
+  it("enables Load next without requiring boardN > 0; explains exhaustion", () => {
     const js = readFileSync(join(process.cwd(), "public/app.js"), "utf8");
     expect(js).toMatch(/triageHasMore && !busy/);
     expect(js).not.toMatch(/triageHasMore && !busy && boardN > 0/);
-    expect(js).toMatch(/Load more · next/);
-    expect(js).toMatch(/Loaded \$\{loadedN\} · Load next/);
+    expect(js).toMatch(/Load next · \$\{lim\}/);
+    expect(js).toMatch(/Loaded \$\{loadedN\}\$\{ofUnread\} · Load next/);
     expect(js).toMatch(/no more matching UIDs in selected tabs|No more in selected tabs/);
     // Must not blame the opening Days window when the UID walk is empty.
     expect(js).not.toMatch(/no more in selected tabs for this Days window/);
@@ -116,11 +116,12 @@ describe("Load more UI guards", () => {
     expect(js).toMatch(/btn-load-next-batch-foot|btnLoadNextBatchFoot/);
   });
 
-  it("Sender Search keeps a foot Load more bar after the group list", () => {
+  it("shared Load next bar + Sender Search foot bar after the group list", () => {
     const html = readFileSync(
       join(process.cwd(), "public/index.html"),
       "utf8",
     );
+    expect(html).toMatch(/id="inbox-batch-bar"/);
     expect(html).toMatch(/id="btn-load-next-batch"/);
     expect(html).toMatch(/id="btn-load-next-batch-foot"/);
     expect(html).toMatch(/id="sender-batch-bar-foot"/);

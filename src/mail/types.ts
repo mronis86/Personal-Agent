@@ -106,8 +106,9 @@ export type ListInboxInput = {
   /**
    * Override config lookback (days). Applied on the first batch only; ignored
    * for append pages (beforeUid / offset > 0).
+   * `null` or `≤0` = no day clamp (all-time / whole inbox for that query).
    */
-  lookbackDays?: number;
+  lookbackDays?: number | null;
   /** Which Gmail tab(s) to fetch. Default: primary. */
   scope?: MailScope;
   /**
@@ -122,6 +123,8 @@ export type ListInboxInput = {
 export type GmailConnectionTestResult = {
   ok: boolean;
   inboxCount?: number;
+  /** Whole-INBOX unseen via IMAP STATUS when available. */
+  inboxUnread?: number;
   trashPath?: string;
   host?: string;
   user?: string;
@@ -135,6 +138,42 @@ export type GmailConnectionTestResult = {
     | "unknown";
 };
 
+/** Per-tab mailbox counts (Gmail category via X-GM-RAW SEARCH). */
+export type MailboxTabStat = {
+  tab: GmailTab;
+  total: number;
+  unread: number;
+  /** True when SEARCH may truncate or counts are otherwise not exact. */
+  approximate: boolean;
+};
+
+/**
+ * Inbox / selected-tab totals for the cleanup assistant header.
+ * Prefer unread for cleanup progress; totals help Gmail-like visibility.
+ */
+export type MailboxStatsResult = {
+  ok: boolean;
+  /** Whole INBOX message count (IMAP STATUS MESSAGES) when available. */
+  inboxTotal?: number;
+  /** Whole INBOX unread (IMAP STATUS UNSEEN) when available. */
+  inboxUnread?: number;
+  tabs: MailboxTabStat[];
+  /** Sum of selected tab totals. */
+  selectedTotal: number;
+  /** Sum of selected tab unreads — preferred cleanup denominator. */
+  selectedUnread: number;
+  /** True when any tab count (or the aggregate) should be treated as ≈. */
+  approximate: boolean;
+  note?: string;
+  error?: string;
+  source?: "imap" | "fixture";
+};
+
+export type MailboxStatsInput = {
+  tabs?: GmailTab[];
+  scope?: MailScope;
+};
+
 export type MailboxProvider = {
   id: MailboxId;
   label: string;
@@ -143,6 +182,10 @@ export type MailboxProvider = {
   getMessage: (messageId: string) => Promise<MessageDetail | null>;
   writes?: MailboxWriteOps;
   testConnection?: () => Promise<GmailConnectionTestResult>;
+  /** Approximate total/unread for selected Gmail tabs (cleanup assistant). */
+  getMailboxStats?: (
+    input?: MailboxStatsInput,
+  ) => Promise<MailboxStatsResult>;
 };
 
 /** Built-in AI/kanban category ids inside a Gmail tab bucket. */

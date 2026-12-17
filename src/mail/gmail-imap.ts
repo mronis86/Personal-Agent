@@ -10,16 +10,30 @@ import {
   gmailTabFromLabels,
   parseListUnsubscribeHeader,
 } from "./gmail-labels.js";
+import {
+  aggregateTabStats,
+  normalizeLookbackDays,
+  searchCountIsApproximate,
+} from "./mailbox-stats.js";
 import type {
   GmailConnectionTestResult,
   GmailTab,
   ListInboxInput,
   MailScope,
   MailboxProvider,
+  MailboxStatsInput,
+  MailboxStatsResult,
+  MailboxTabStat,
   MessageDetail,
   MessageSummary,
   TrashMoveResult,
 } from "./types.js";
+
+export {
+  aggregateTabStats,
+  normalizeLookbackDays,
+  searchCountIsApproximate,
+} from "./mailbox-stats.js";
 function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -92,6 +106,8 @@ export function buildTabSearchGmraw(opts: {
   /** When null/undefined/≤0, no date window (Load more past first page). */
   lookbackDays?: number | null;
   query?: string;
+  /** Restrict to unread (is:unread) for cleanup-focused counts/fetches. */
+  unreadOnly?: boolean;
 }): string {
   const parts: string[] = [];
   const days = opts.lookbackDays;
@@ -99,6 +115,7 @@ export function buildTabSearchGmraw(opts: {
     parts.push(`newer_than:${Math.floor(Number(days))}d`);
   }
   parts.push("in:inbox", tabToGmrawCategory(opts.tab));
+  if (opts.unreadOnly) parts.push("is:unread");
   if (opts.query?.trim()) parts.push(`(${opts.query.trim()})`);
   return parts.join(" ");
 }
@@ -368,11 +385,36 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
     return input.scope ?? config.MAIL_SCOPE ?? "primary";
   }
 
-  function resolveLookbackDays(input: ListInboxInput): number {
-    return Math.max(
-      1,
-      input.lookbackDays ?? config.MAIL_LOOKBACK_DAYS ?? 14,
+  function resolveLookbackDays(input: ListInboxInput): number | null {
+    // Explicit null/0 from the client = all-time (no newer_than).
+    // Omitted → config default (Keep/Delete first-window).
+    return normalizeLookbackDays(
+      input.lookbackDays,
+      input.lookbackDays === undefined ? config.MAIL_LOOKBACK_DAYS ?? 14 : undefined,
     );
+  }
+
+  function resolveStatsTabs(input?: MailboxStatsInput): GmailTab[] {
+    const explicit = normalizeRequestedGmailTabs(input?.tabs);
+    if (explicit.length) return explicit;
+    return tabsForScope(input?.scope ?? config.MAIL_SCOPE ?? "primary");
+  }
+
+  async function countGmrawMatches(
+    client: ImapFlow,
+    gmraw: string,
+  ): Promise<{ count: number; approximate: boolean }> {
+    try {
+      const found = await client.search({ gmraw }, { uid: true });
+      const count = (found || []).length;
+      return { count, approximate: searchCountIsApproximate(count) };
+    } catch (err) {
+      log.warn("X-GM-RAW count search failed", {
+        gmraw,
+        error: String(err),
+      });
+      return { count: 0, approximate: true };
+    }
   }
 
   function tabsForScope(scope: MailScope): GmailTab[] {
@@ -540,21 +582,33 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
         } catch {
           // keep default
         }
-        const lock = await client.getMailboxLock("INBOX", { readOnly: true });
+        let inboxCount = 0;
+        let inboxUnread: number | undefined;
         try {
-          const box = client.mailbox;
-          const inboxCount =
-            box && typeof box === "object" ? Number(box.exists ?? 0) : 0;
-          return {
-            ok: true,
-            inboxCount,
-            trashPath,
-            host: config.GMAIL_HOST,
-            user: config.GMAIL_USER,
-          };
-        } finally {
-          lock.release();
+          const st = await client.status("INBOX", {
+            messages: true,
+            unseen: true,
+          });
+          inboxCount = Number(st?.messages ?? 0) || 0;
+          if (st?.unseen != null) inboxUnread = Number(st.unseen) || 0;
+        } catch {
+          const lock = await client.getMailboxLock("INBOX", { readOnly: true });
+          try {
+            const box = client.mailbox;
+            inboxCount =
+              box && typeof box === "object" ? Number(box.exists ?? 0) : 0;
+          } finally {
+            lock.release();
+          }
         }
+        return {
+          ok: true,
+          inboxCount,
+          inboxUnread,
+          trashPath,
+          host: config.GMAIL_HOST,
+          user: config.GMAIL_USER,
+        };
       } catch (err) {
         const classified = classifyImapError(err);
         return {
@@ -569,6 +623,92 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
         } catch {
           client.close();
         }
+      }
+    },
+
+    async getMailboxStats(
+      input?: MailboxStatsInput,
+    ): Promise<MailboxStatsResult> {
+      if (!config.GMAIL_USER || !config.GMAIL_APP_PASSWORD) {
+        return {
+          ok: false,
+          tabs: [],
+          selectedTotal: 0,
+          selectedUnread: 0,
+          approximate: true,
+          error: "Gmail IMAP is not configured.",
+          source: "imap",
+        };
+      }
+      const tabs = resolveStatsTabs(input);
+      try {
+        return await withInboxReadOnly(async (client) => {
+          let inboxTotal: number | undefined;
+          let inboxUnread: number | undefined;
+          try {
+            const st = await client.status("INBOX", {
+              messages: true,
+              unseen: true,
+            });
+            inboxTotal = Number(st?.messages ?? 0) || 0;
+            inboxUnread = Number(st?.unseen ?? 0) || 0;
+          } catch (err) {
+            log.warn("IMAP STATUS INBOX failed; continuing with tab SEARCH", {
+              error: String(err),
+            });
+            const box = client.mailbox;
+            if (box && typeof box === "object") {
+              inboxTotal = Number(box.exists ?? 0) || 0;
+            }
+          }
+
+          const tabStats: MailboxTabStat[] = [];
+          for (const tab of tabs) {
+            const totalQ = buildTabSearchGmraw({
+              tab,
+              lookbackDays: null,
+            });
+            const unreadQ = buildTabSearchGmraw({
+              tab,
+              lookbackDays: null,
+              unreadOnly: true,
+            });
+            const totalRes = await countGmrawMatches(client, totalQ);
+            const unreadRes = await countGmrawMatches(client, unreadQ);
+            // X-GM-RAW SEARCH counts are never guaranteed exact (truncation).
+            tabStats.push({
+              tab,
+              total: totalRes.count,
+              unread: unreadRes.count,
+              approximate: true,
+            });
+          }
+
+          const agg = aggregateTabStats(tabStats);
+          return {
+            ok: true,
+            inboxTotal,
+            inboxUnread,
+            tabs: tabStats,
+            selectedTotal: agg.selectedTotal,
+            selectedUnread: agg.selectedUnread,
+            approximate: true,
+            note:
+              "Tab totals/unreads come from Gmail X-GM-RAW SEARCH and may be truncated; INBOX STATUS counts are more reliable for the whole mailbox.",
+            source: "imap",
+          };
+        });
+      } catch (err) {
+        const classified = classifyImapError(err);
+        return {
+          ok: false,
+          tabs: [],
+          selectedTotal: 0,
+          selectedUnread: 0,
+          approximate: true,
+          error: classified.error,
+          source: "imap",
+        };
       }
     },
 

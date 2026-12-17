@@ -625,7 +625,7 @@ describe("frontend by-sender helpers", () => {
     expect(src).toMatch(/Occasional senders/);
     expect(src).toMatch(/1–2 emails/);
     expect(src).toMatch(/runTriageBatch/);
-    expect(src).toMatch(/Load more/);
+    expect(src).toMatch(/Load next/);
     expect(src).toMatch(/Loaded \$\{loadedN\}/);
     expect(src).toMatch(/on board/);
     expect(src).toMatch(/data-group-delete/);
@@ -652,7 +652,8 @@ describe("frontend by-sender helpers", () => {
     expect(html).toMatch(/>Keep \/ Delete</);
     expect(html).toMatch(/id="board-sender"/);
     expect(html).toMatch(/id="btn-load-next-batch"/);
-    expect(html).toMatch(/Load more/);
+    expect(html).toMatch(/Load next/);
+    expect(html).toMatch(/id="mailbox-stats"/);
     expect(html).toMatch(/Occasional senders/);
     expect(html).toMatch(/id="sender-selection-bar"/);
     expect(html).toMatch(/id="btn-sender-delete-selected"/);

@@ -574,6 +574,52 @@ export function createAppServer(opts: {
           return;
         }
 
+        if (req.method === "GET" && path === "/api/mail/stats") {
+          const provider = mail.gmail;
+          if (!provider.getMailboxStats) {
+            sendJson(res, 400, {
+              ok: false,
+              tabs: [],
+              selectedTotal: 0,
+              selectedUnread: 0,
+              approximate: true,
+              error: "Mailbox stats are only available for Gmail.",
+            });
+            return;
+          }
+          const tabsParam = url.searchParams.get("tabs") || "";
+          const scopeParam = url.searchParams.get("scope") || "";
+          const tabs = tabsParam
+            .split(",")
+            .map((t) => t.trim())
+            .filter(Boolean) as Array<
+            "Primary" | "Promotions" | "Social" | "Updates" | "Forums"
+          >;
+          const scopes = new Set([
+            "primary",
+            "promotions",
+            "social",
+            "updates",
+            "forums",
+            "all",
+          ]);
+          const scope = scopes.has(scopeParam)
+            ? (scopeParam as
+                | "primary"
+                | "promotions"
+                | "social"
+                | "updates"
+                | "forums"
+                | "all")
+            : undefined;
+          const result = await provider.getMailboxStats({
+            tabs: tabs.length ? tabs : undefined,
+            scope,
+          });
+          sendJson(res, 200, result);
+          return;
+        }
+
         if (req.method === "GET" && path === "/api/categories") {
           sendJson(res, 200, triage.getCategoryModel());
           return;
@@ -615,7 +661,8 @@ export function createAppServer(opts: {
           const raw = await readBody(req);
           const body = JSON.parse(raw || "{}") as {
             mailbox?: "gmail" | "outlook-web";
-            lookbackDays?: number;
+            /** null/0 = all-time (no day clamp). */
+            lookbackDays?: number | null;
             scope?:
               | "primary"
               | "promotions"
@@ -651,7 +698,8 @@ export function createAppServer(opts: {
           const raw = await readBody(req);
           const body = JSON.parse(raw || "{}") as {
             mailbox?: "gmail" | "outlook-web";
-            lookbackDays?: number;
+            /** null/0 = all-time (no day clamp). */
+            lookbackDays?: number | null;
             scope?:
               | "primary"
               | "promotions"

@@ -17,10 +17,12 @@ const mailLookbackEl = document.getElementById("mail-lookback");
 const mailFetchLimitEl = document.getElementById("mail-fetch-limit");
 const mailScopeSeg = document.getElementById("mail-scope-seg");
 const connStatusEl = document.getElementById("conn-status");
+const mailboxStatsEl = document.getElementById("mailbox-stats");
 const gmailTabBar = document.getElementById("gmail-tab-bar");
 const deleteConfirm = document.getElementById("delete-confirm");
 const deleteConfirmSummary = document.getElementById("delete-confirm-summary");
 const deleteConfirmList = document.getElementById("delete-confirm-list");
+const inboxBatchBar = document.getElementById("inbox-batch-bar");
 
 const workIndicator = document.getElementById("work-indicator");
 const workDots = document.getElementById("work-dots");
@@ -61,6 +63,13 @@ let fetchOffset = 0;
 let fetchBeforeUid = null;
 let triageHasMore = false;
 let lastConn = null;
+/** Latest /api/mail/stats payload for selected tabs. */
+let lastMailboxStats = null;
+/** Remember Days when switching to Sender Search (all-time default). */
+let savedColumnsLookback =
+  localStorage.getItem("mailLookbackColumns") ||
+  mailLookbackEl?.value ||
+  "14";
 let actionInFlight = false;
 
 /** True while triage/digest/chat is working or a board write is in flight. */
@@ -418,11 +427,20 @@ function formatStatusLine(s, fetchedOverride) {
   }`;
 }
 
+/**
+ * Days: empty / 0 / invalid → null (all-time, no day clamp).
+ * Positive → first-window filter for the opening Triage page only.
+ */
+function readLookbackDays() {
+  const raw = String(mailLookbackEl?.value ?? "").trim();
+  if (!raw) return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.min(365, Math.floor(n));
+}
+
 function readScopeOptions() {
-  const lookbackDays = Math.max(
-    1,
-    Math.min(365, Number(mailLookbackEl.value) || 14),
-  );
+  const lookbackDays = readLookbackDays();
   const limit = Math.max(
     1,
     Math.min(500, Number(mailFetchLimitEl.value) || 200),
@@ -445,9 +463,77 @@ function applyScopeDefaults(s) {
   if (!localStorage.getItem("mailScope") && s.mailScope) {
     selectedScope = s.mailScope;
   }
-  if (s.mailLookbackDays) mailLookbackEl.value = String(s.mailLookbackDays);
+  // Do not overwrite an explicit empty Days (all-time) or Sender Search default.
+  if (
+    boardView !== "sender" &&
+    s.mailLookbackDays &&
+    String(mailLookbackEl.value).trim() !== "" &&
+    !localStorage.getItem("mailLookbackColumns")
+  ) {
+    mailLookbackEl.value = String(s.mailLookbackDays);
+    savedColumnsLookback = String(s.mailLookbackDays);
+  }
   if (s.mailFetchLimit) mailFetchLimitEl.value = String(s.mailFetchLimit);
   syncScopeButtons();
+}
+
+function formatApproxCount(n, approximate) {
+  if (typeof n !== "number" || !Number.isFinite(n)) return "—";
+  const rounded = Math.max(0, Math.floor(n));
+  return approximate ? `≈${rounded}` : String(rounded);
+}
+
+function renderMailboxStats(stats) {
+  lastMailboxStats = stats && stats.ok ? stats : stats;
+  if (!mailboxStatsEl) return;
+  if (!stats || !stats.ok) {
+    mailboxStatsEl.textContent = stats?.error
+      ? `Mailbox: unavailable (${stats.error})`
+      : "Mailbox: —";
+    mailboxStatsEl.title = stats?.note || "Mailbox counts for selected tab(s)";
+    return;
+  }
+  const approx = Boolean(stats.approximate);
+  const unread = formatApproxCount(stats.selectedUnread, approx);
+  const total = formatApproxCount(stats.selectedTotal, approx);
+  const tabs = (stats.tabs || [])
+    .map(
+      (t) =>
+        `${t.tab} ${formatApproxCount(t.unread, t.approximate || approx)} unread / ${formatApproxCount(t.total, t.approximate || approx)}`,
+    )
+    .join(" · ");
+  const inboxBit =
+    typeof stats.inboxUnread === "number" || typeof stats.inboxTotal === "number"
+      ? ` · inbox ${formatApproxCount(stats.inboxUnread, false)} unread / ${formatApproxCount(stats.inboxTotal, false)}`
+      : "";
+  mailboxStatsEl.textContent = `Selected: ${unread} unread / ${total} total${inboxBit}`;
+  mailboxStatsEl.title =
+    (tabs ? `${tabs}. ` : "") +
+    (stats.note ||
+      "Tab counts from Gmail SEARCH may be approximate; INBOX STATUS is more reliable for the whole mailbox.");
+  mailboxStatsEl.classList.toggle("is-approx", approx);
+}
+
+async function refreshMailboxStats() {
+  const tabs = visibleBoardTabs();
+  const scope = readScopeOptions().scope;
+  const qs = new URLSearchParams();
+  if (tabs.length) qs.set("tabs", tabs.join(","));
+  else if (scope) qs.set("scope", scope);
+  try {
+    const stats = await api(`/api/mail/stats?${qs.toString()}`);
+    renderMailboxStats(stats);
+    syncLoadNextButton();
+  } catch (err) {
+    renderMailboxStats({
+      ok: false,
+      tabs: [],
+      selectedTotal: 0,
+      selectedUnread: 0,
+      approximate: true,
+      error: String(err.message || err),
+    });
+  }
 }
 
 function syncTestGmailButton() {
@@ -505,10 +591,14 @@ function setConnStatus(result) {
   }
   if (result.ok) {
     const n = result.inboxCount ?? "?";
+    const unreadBit =
+      typeof result.inboxUnread === "number"
+        ? ` · ${result.inboxUnread} unread`
+        : "";
     connStatusEl.textContent =
       result.source === "fetch"
-        ? `Gmail: ok · fetched ${n}`
-        : `Gmail: connected · inbox ${n}`;
+        ? `Gmail: ok · fetched ${n}${unreadBit}`
+        : `Gmail: connected · inbox ${n}${unreadBit}`;
     connStatusEl.className = "conn-status ok";
   } else {
     connStatusEl.textContent = `Gmail: ${result.errorCode || "error"} — ${
@@ -632,12 +722,20 @@ loginForm.addEventListener("submit", async (e) => {
     workIndicator.hidden = true;
     setChatOpen(false);
     await refreshStatus();
+    // Sender Search → all-time Days; Keep/Delete keeps / restores a day window.
+    if (boardView === "sender") {
+      applyLookbackForBoardView("sender");
+      ensureSenderSearchFetchLimit();
+    }
+    syncBoardViewUi();
+    syncLoadNextButton();
     await loadPersistedBoard();
     await loadLatestDigest();
     append(
       "system",
-      "Unlocked. Triage fetches headers (default Limit/Fetch 200 for Sender Search). Switch Board mode to Sender Search for a collapsed sender list. Deletes stay Trash-only.",
+      "Unlocked. Triage loads one page of headers (Page size, default 200). Load next continues the UID walk. Days is an optional first-window filter (empty = all-time; Sender Search defaults to all-time). Mailbox shows ≈ unread/total for selected tabs. Deletes stay Trash-only.",
     );
+    void refreshMailboxStats();
   } catch (err) {
     loginError.hidden = false;
     loginError.textContent = String(err.message || err);
@@ -1315,6 +1413,24 @@ function ensureSenderSearchFetchLimit() {
   }
 }
 
+/** Sender Search defaults Days to all-time; Keep/Delete restores prior Days. */
+function applyLookbackForBoardView(view) {
+  if (view === "sender") {
+    const current = String(mailLookbackEl?.value ?? "").trim();
+    if (current) {
+      savedColumnsLookback = current;
+      localStorage.setItem("mailLookbackColumns", current);
+    }
+    mailLookbackEl.value = "";
+  } else {
+    const restored =
+      localStorage.getItem("mailLookbackColumns") ||
+      savedColumnsLookback ||
+      "14";
+    mailLookbackEl.value = restored;
+  }
+}
+
 function syncBoardViewUi() {
   const isSender = boardView === "sender";
   if (boardTwo) boardTwo.hidden = isSender;
@@ -1333,18 +1449,28 @@ function syncBoardViewUi() {
 }
 
 function setBoardView(view) {
-  boardView = view === "sender" ? "sender" : "columns";
+  const next = view === "sender" ? "sender" : "columns";
+  if (next !== boardView) applyLookbackForBoardView(next);
+  boardView = next;
   localStorage.setItem("boardView", boardView);
   if (boardView === "sender") ensureSenderSearchFetchLimit();
   syncBoardViewUi();
   syncLoadNextButton();
   renderBoard(allCards);
+  void refreshMailboxStats();
 }
 
-function inboxUnreadEstimateLabel() {
-  const n = lastConn?.inboxCount;
-  if (typeof n === "number" && n > 0) return ` · inbox ≈${n}`;
-  return "";
+function unreadEstimateForCopy() {
+  const n = lastMailboxStats?.selectedUnread;
+  if (typeof n === "number" && Number.isFinite(n) && n >= 0) {
+    const approx = lastMailboxStats?.approximate ? "≈" : "";
+    return `${approx}${Math.floor(n)}`;
+  }
+  const inbox = lastMailboxStats?.inboxUnread ?? lastConn?.inboxUnread;
+  if (typeof inbox === "number" && inbox >= 0) return `≈${Math.floor(inbox)}`;
+  const total = lastConn?.inboxCount;
+  if (typeof total === "number" && total > 0) return `≈${total}`;
+  return null;
 }
 
 function syncLoadNextButton() {
@@ -1353,49 +1479,59 @@ function syncLoadNextButton() {
   const boardN = allCards.length;
   const loadedN = Math.max(fetchOffset, boardN);
   const inSender = boardView === "sender";
-  const unreadBit = inboxUnreadEstimateLabel();
+  const unreadEst = unreadEstimateForCopy();
+  const ofUnread = unreadEst != null ? ` of ~${unreadEst} unread` : "";
   // Do not require boardN > 0 — after bulk delete the board can be empty while
   // more mail still exists at the next offset.
   const canLoad = triageHasMore && !busy;
   const exhausted =
     !triageHasMore && (boardN > 0 || fetchOffset > 0) && !busy;
+  const showBatch = boardN > 0 || fetchOffset > 0 || fetchBeforeUid || triageHasMore;
   const title = busy
     ? "Loading… wait until the current fetch finishes"
     : triageHasMore
-      ? `Fetch the next ${lim} headers and merge into the same brand/sender groups (walks older mail past the opening Days window)`
+      ? `Fetch the next ${lim} headers and continue cleanup (UID walk past the opening Days window when set)`
       : exhausted
         ? "No more matching messages in the selected tabs — mailbox walk is empty"
-        : "Run Triage first, then Load more to accumulate the next batch";
+        : "Run Triage first, then Load next to continue the cleanup walk";
   const label = busy
     ? "Loading…"
     : triageHasMore
-      ? `Load more · next ${lim}`
+      ? `Load next · ${lim}`
       : exhausted
         ? "No more in selected tabs"
-        : "Load more";
-  let statusText = `Batch size ${lim} (raise Fetch up to 500). Triage opens the Days window; Load more keeps walking older mail by UID.`;
-  if (busy && inSender) {
-    statusText = `Loading next ${lim}… · Loaded ${loadedN} · on board ${boardN}${unreadBit}`;
+        : "Load next";
+  let statusText = `Page size ${lim} (raise Page up to 500). Triage loads one page; Days is an optional first-window filter (empty = all-time). Load next walks older mail by UID.`;
+  if (busy && showBatch) {
+    statusText = `Loading next ${lim}… · Loaded ${loadedN}${ofUnread} · on board ${boardN}`;
   } else if (exhausted) {
-    statusText = `Loaded ${loadedN} · on board ${boardN}${unreadBit} · no more matching UIDs in selected tabs`;
+    statusText = `Loaded ${loadedN}${ofUnread} · on board ${boardN} · no more matching UIDs in selected tabs`;
   } else if (boardN || fetchOffset > 0 || fetchBeforeUid) {
     statusText = triageHasMore
-      ? `Loaded ${loadedN} · Load next ${lim} · on board ${boardN}${unreadBit}`
-      : `Loaded ${loadedN} · on board ${boardN}${unreadBit} · end of selected tabs`;
+      ? `Loaded ${loadedN}${ofUnread} · Load next ${lim} · on board ${boardN}`
+      : `Loaded ${loadedN}${ofUnread} · on board ${boardN} · end of selected tabs`;
   }
   for (const btn of loadMoreButtons) {
-    btn.hidden = !inSender;
+    // Shared top bar always; foot bar only in Sender Search.
+    const isFoot = btn === btnLoadNextBatchFoot;
+    btn.hidden = isFoot ? !inSender : false;
     btn.disabled = !canLoad;
     btn.setAttribute("aria-busy", busy ? "true" : "false");
-    btn.classList.toggle("is-busy", busy && inSender);
-    btn.classList.toggle("is-exhausted", exhausted && inSender);
+    btn.classList.toggle("is-busy", busy);
+    btn.classList.toggle("is-exhausted", exhausted);
     btn.title = title;
     btn.textContent = label;
   }
-  for (const el of [senderBatchStatus, senderBatchStatusFoot]) {
-    if (!el) continue;
-    el.hidden = !inSender;
-    el.textContent = statusText;
+  if (senderBatchStatus) {
+    senderBatchStatus.hidden = false;
+    senderBatchStatus.textContent = statusText;
+  }
+  if (senderBatchStatusFoot) {
+    senderBatchStatusFoot.hidden = !inSender;
+    senderBatchStatusFoot.textContent = statusText;
+  }
+  if (inboxBatchBar) {
+    inboxBatchBar.hidden = false;
   }
   if (senderBatchBarFoot) {
     senderBatchBarFoot.hidden =
@@ -2083,6 +2219,17 @@ mailScopeSeg.addEventListener("click", (e) => {
   selectedScope = btn.dataset.scope;
   localStorage.setItem("mailScope", selectedScope);
   syncScopeButtons();
+  void refreshMailboxStats();
+});
+
+mailLookbackEl?.addEventListener("change", () => {
+  if (boardView === "columns") {
+    const v = String(mailLookbackEl.value ?? "").trim();
+    if (v) {
+      savedColumnsLookback = v;
+      localStorage.setItem("mailLookbackColumns", v);
+    }
+  }
 });
 
 gmailTabBar.addEventListener("click", (e) => {
@@ -2107,6 +2254,7 @@ gmailTabBar.addEventListener("click", (e) => {
     persistSelectedBoardTabs();
   }
   renderBoard(allCards);
+  void refreshMailboxStats();
 });
 
 viewColumnsBtn?.addEventListener("click", () => setBoardView("columns"));
@@ -2422,9 +2570,14 @@ testGmailBtn.addEventListener("click", async () => {
     append(
       "system",
       result.ok
-        ? `Gmail OK — inbox has ${result.inboxCount} message(s). Trash path: ${result.trashPath || "[Gmail]/Trash"}.`
+        ? `Gmail OK — inbox ${result.inboxCount} message(s)${
+            typeof result.inboxUnread === "number"
+              ? `, ${result.inboxUnread} unread`
+              : ""
+          }. Trash path: ${result.trashPath || "[Gmail]/Trash"}.`
         : `Gmail connection failed (${result.errorCode || "unknown"}): ${result.error}`,
     );
+    if (result.ok) void refreshMailboxStats();
   } catch (err) {
     setConnStatus({
       ok: false,
@@ -2486,19 +2639,23 @@ async function runTriageBatch({ accumulate }) {
   const tabLabel = senderTabs?.length
     ? formatTabList(senderTabs)
     : scope.scope;
+  const lookbackBit =
+    scope.lookbackDays != null && scope.lookbackDays > 0
+      ? `first window ${scope.lookbackDays}d`
+      : "all-time";
   append(
     "system",
     accumulate
-      ? `Loading more · next ${scope.limit} into the same sender groups (${
+      ? `Loading next page · ${scope.limit} (${
           beforeUid
             ? `before UID ${beforeUid}`
             : `offset ${offset}`
         }${senderTabs?.length ? `, ${tabLabel}` : ""})…`
       : senderTabs?.length
-        ? `Triaging ${tabLabel} (last ${scope.lookbackDays}d, batch ${scope.limit}/tab)…`
+        ? `Cleanup page: ${tabLabel} (${lookbackBit}, page ${scope.limit}/tab)…`
         : scope.scope === "all"
-          ? `Scanning all Gmail tabs (last ${scope.lookbackDays}d, limited per tab)…`
-          : `Triaging Gmail ${scope.scope} (last ${scope.lookbackDays}d, batch ${scope.limit})…`,
+          ? `Cleanup page: all Gmail tabs (${lookbackBit}, limited per tab)…`
+          : `Cleanup page: Gmail ${scope.scope} (${lookbackBit}, page ${scope.limit})…`,
   );
   await runAsyncTask({
     button: accumulate && btnLoadNextBatch ? btnLoadNextBatch : triageBtn,
@@ -2509,6 +2666,8 @@ async function runTriageBatch({ accumulate }) {
       const n = Array.isArray(result.cards) ? result.cards.length : 0;
       const batch = result.batchFetched ?? n;
       const loaded = result.nextOffset ?? fetchOffset;
+      const unreadEst = unreadEstimateForCopy();
+      const ofUnread = unreadEst != null ? ` of ~${unreadEst} unread` : "";
       const counts = result.tabCounts
         ? Object.entries(result.tabCounts)
             .map(([k, v]) => `${k}:${v}`)
@@ -2517,13 +2676,14 @@ async function runTriageBatch({ accumulate }) {
       append(
         "agent",
         `${result.headline || "Triage complete"}\n${
-          accumulate ? "Merged into same brand/sender groups · " : ""
-        }Fetched ${batch} of batch ${scope.limit} · on board ${n} · Loaded ${loaded}${
+          accumulate ? "Merged into board · " : ""
+        }Page ${batch}/${scope.limit} · on board ${n} · Loaded ${loaded}${ofUnread}${
           result.hasMore
             ? ` · Load next ${scope.limit}`
             : " · no more matching UIDs in selected tabs"
         }${counts ? ` (${counts})` : ""}.`,
       );
+      void refreshMailboxStats();
     },
   });
 }
