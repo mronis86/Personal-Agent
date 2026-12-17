@@ -165,6 +165,85 @@ function headerMap(msg: {
 }
 
 /**
+ * Newest-first page of UIDs. `offset` skips that many newest before taking
+ * `limit` (so offset=200, limit=200 loads the next older batch of 200).
+ */
+export function pageUidsAscending(
+  uidsAsc: number[],
+  limit: number,
+  offset: number,
+): number[] {
+  const lim = Math.max(1, limit);
+  const off = Math.max(0, offset);
+  if (!uidsAsc.length) return [];
+  const window = uidsAsc.slice(-(lim + off));
+  if (off === 0) return window.slice(-lim);
+  const end = Math.max(0, window.length - off);
+  return window.slice(Math.max(0, end - lim), end);
+}
+
+/**
+ * Collect enough matching UIDs for offset+limit by walking descending UID
+ * ceilings. Gmail X-GM-RAW SEARCH often returns only a newest partial set; a
+ * single search + count offset then falsely looks exhausted after one page.
+ */
+export async function collectUidsForPage(opts: {
+  limit: number;
+  offset?: number;
+  /** Exclusive upper bound — only UIDs strictly below this (Load more cursor). */
+  beforeUid?: number;
+  maxRounds?: number;
+  searchRound: (uidCeiling: number | undefined) => Promise<number[]>;
+}): Promise<{ uids: number[]; pageFull: boolean }> {
+  const limit = Math.max(1, Number(opts.limit) || 1);
+  const offset = Math.max(0, Number(opts.offset) || 0);
+  const need = offset + limit;
+  const beforeUid =
+    opts.beforeUid != null && Number(opts.beforeUid) > 1
+      ? Math.floor(Number(opts.beforeUid))
+      : undefined;
+
+  let ceiling: number | undefined =
+    beforeUid != null ? beforeUid - 1 : undefined;
+  const seen = new Set<number>();
+  const collected: number[] = [];
+  const maxRounds = Math.max(1, opts.maxRounds ?? 64);
+
+  for (let round = 0; round < maxRounds; round++) {
+    const foundRaw = await opts.searchRound(ceiling);
+    const found = (foundRaw || [])
+      .map(Number)
+      .filter((u) => Number.isFinite(u) && u > 0)
+      .sort((a, b) => a - b);
+
+    if (!found.length) break;
+
+    let added = 0;
+    for (const u of found) {
+      if (beforeUid != null && u >= beforeUid) continue;
+      if (ceiling != null && u > ceiling) continue;
+      if (seen.has(u)) continue;
+      seen.add(u);
+      collected.push(u);
+      added += 1;
+    }
+    collected.sort((a, b) => a - b);
+
+    if (collected.length >= need) break;
+    if (added === 0) break;
+
+    const minFound = found[0]!;
+    if (minFound <= 1) break;
+    const nextCeiling = minFound - 1;
+    if (ceiling !== undefined && nextCeiling >= ceiling) break;
+    ceiling = nextCeiling;
+  }
+
+  const uids = pageUidsAscending(collected, limit, offset);
+  return { uids, pageFull: uids.length >= limit };
+}
+
+/**
  * Gmail IMAP provider.
  * Reads open INBOX read-only (with optional Promotions filter + lookback).
  * Trash moves use a separate writable session and only move to Trash (never expunge).
@@ -283,21 +362,40 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
     return tabsForScope(resolveScope(input));
   }
 
-  /**
-   * Newest-first page of UIDs. `offset` skips that many newest before taking
-   * `limit` (so offset=200, limit=200 loads the next older batch of 200).
-   */
-  function pageUidsAscending(
-    uidsAsc: number[],
-    limit: number,
-    offset: number,
-  ): number[] {
-    const lim = Math.max(1, limit);
-    const off = Math.max(0, offset);
-    const window = uidsAsc.slice(-(lim + off));
-    if (off === 0) return window.slice(-lim);
-    const end = Math.max(0, window.length - off);
-    return window.slice(Math.max(0, end - lim), end);
+  async function searchMatchingUids(
+    client: ImapFlow,
+    tab: GmailTab,
+    lookbackDays: number,
+    query: string | undefined,
+    uidCeiling: number | undefined,
+  ): Promise<number[]> {
+    const since = lookbackSince(lookbackDays);
+    const parts = [
+      `newer_than:${lookbackDays}d`,
+      "in:inbox",
+      tabToGmrawCategory(tab),
+    ];
+    if (query?.trim()) parts.push(`(${query.trim()})`);
+    const gmraw = parts.join(" ");
+    try {
+      const criteria: Record<string, unknown> = { gmraw };
+      if (uidCeiling != null && uidCeiling >= 1) {
+        criteria.uid = `1:${uidCeiling}`;
+      }
+      const found = await client.search(criteria, { uid: true });
+      return (found || []).map(Number).sort((a, b) => a - b);
+    } catch (err) {
+      log.warn("X-GM-RAW tab search failed; falling back to SINCE", {
+        tab,
+        error: String(err),
+      });
+      const criteria: Record<string, unknown> = { since };
+      if (uidCeiling != null && uidCeiling >= 1) {
+        criteria.uid = `1:${uidCeiling}`;
+      }
+      const found = await client.search(criteria, { uid: true });
+      return (found || []).map(Number).sort((a, b) => a - b);
+    }
   }
 
   async function searchTabUids(
@@ -307,30 +405,19 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
     limit: number,
     query?: string,
     offset = 0,
+    beforeUid?: number,
   ): Promise<number[]> {
-    const since = lookbackSince(lookbackDays);
-    try {
-      const parts = [
-        `newer_than:${lookbackDays}d`,
-        "in:inbox",
-        tabToGmrawCategory(tab),
-      ];
-      if (query?.trim()) parts.push(`(${query.trim()})`);
-      const found = await client.search(
-        { gmraw: parts.join(" ") },
-        { uid: true },
-      );
-      const uids = (found || []).map(Number).sort((a, b) => a - b);
-      return pageUidsAscending(uids, limit, offset);
-    } catch (err) {
-      log.warn("X-GM-RAW tab search failed; falling back to SINCE", {
-        tab,
-        error: String(err),
-      });
-      const found = await client.search({ since }, { uid: true });
-      const uids = (found || []).map(Number).sort((a, b) => a - b);
-      return pageUidsAscending(uids, limit, offset);
-    }
+    // Prefer beforeUid cursor (offset 0) so Load more does not re-skip a
+    // truncated SEARCH window by count.
+    const useBefore = beforeUid != null && beforeUid > 1;
+    const { uids } = await collectUidsForPage({
+      limit,
+      offset: useBefore ? 0 : offset,
+      beforeUid: useBefore ? beforeUid : undefined,
+      searchRound: (uidCeiling) =>
+        searchMatchingUids(client, tab, lookbackDays, query, uidCeiling),
+    });
+    return uids;
   }
 
   function toSummary(
@@ -466,6 +553,10 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
       });
 
       const offset = Math.max(0, Number(input.offset) || 0);
+      const beforeUid =
+        input.beforeUid != null && Number(input.beforeUid) > 1
+          ? Math.floor(Number(input.beforeUid))
+          : undefined;
 
       return withInboxReadOnly(async (client) => {
         const uidTab = new Map<number, GmailTab>();
@@ -477,6 +568,7 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
             perTabLimit,
             input.query,
             offset,
+            beforeUid,
           );
           for (const uid of uids) {
             // First tab wins if a message somehow matches multiple searches.

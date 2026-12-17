@@ -107,6 +107,11 @@ export type TriageResult = {
   batchFetched?: number;
   /** Next offset for "Load more" (newest-first paging). */
   nextOffset?: number;
+  /**
+   * Exclusive UID cursor for the next live IMAP page (min UID of this batch).
+   * Prefer this over count `offset` so truncated SEARCH cannot false-exhaust.
+   */
+  nextBeforeUid?: number;
   /** True when this batch filled the requested limit (more may remain). */
   hasMore?: boolean;
   groups?: SenderGroup[];
@@ -474,6 +479,7 @@ export function createTriageTools(
     mailbox?: MailboxId;
     limit?: number;
     offset?: number;
+    beforeUid?: number;
     query?: string;
     lookbackDays?: number;
     scope?: MailScope;
@@ -492,6 +498,7 @@ export function createTriageTools(
         mailbox,
         limit: input.limit ?? resolveMailFetchLimit(config),
         offset: input.offset ?? 0,
+        beforeUid: input.beforeUid,
         query: input.query,
         lookbackDays: input.lookbackDays ?? config.MAIL_LOOKBACK_DAYS,
         scope: input.scope ?? config.MAIL_SCOPE,
@@ -550,6 +557,8 @@ export function createTriageTools(
       limit?: number;
       /** Newest-first skip for multi-batch "Load more". */
       offset?: number;
+      /** Live IMAP UID cursor (preferred over count offset). */
+      beforeUid?: number;
       /** Merge this batch into the existing saved board (same brand/sender groups). */
       accumulate?: boolean;
     },
@@ -557,7 +566,13 @@ export function createTriageTools(
     // Fetch limit ≠ LLM batch size. Fixture mode always loads the full sample set.
     const fetchLimit = opts?.limit ?? resolveMailFetchLimit(config);
     const fetchOffset = Math.max(0, Number(opts?.offset) || 0);
-    const accumulate = Boolean(opts?.accumulate) && fetchOffset > 0;
+    const fetchBeforeUid =
+      opts?.beforeUid != null && Number(opts.beforeUid) > 1
+        ? Math.floor(Number(opts.beforeUid))
+        : undefined;
+    const accumulate =
+      Boolean(opts?.accumulate) &&
+      (fetchOffset > 0 || fetchBeforeUid != null);
     const lookbackDays = opts?.lookbackDays ?? config.MAIL_LOOKBACK_DAYS;
     const tabs = normalizeRequestedGmailTabs(opts?.tabs);
     const tabToScope: Record<GmailTab, Exclude<MailScope, "all">> = {
@@ -579,6 +594,7 @@ export function createTriageTools(
       mailbox,
       fetchLimit,
       fetchOffset,
+      fetchBeforeUid,
       accumulate,
       lookbackDays,
       scope,
@@ -594,9 +610,11 @@ export function createTriageTools(
         ? `Scanning ${tabs.join(" + ")} (${lookbackDays}d, ≤${fetchLimit}/tab)…`
         : scope === "all"
           ? `Scanning Gmail tabs (${lookbackDays}d, ≤${config.MAIL_PER_TAB_LIMIT}/tab)…`
-          : fetchOffset > 0
-            ? `Fetching next ${fetchLimit} (offset ${fetchOffset}, ${lookbackDays}d)…`
-            : `Fetching Gmail ${scope} (${lookbackDays}d, batch ${fetchLimit})…`,
+          : fetchBeforeUid != null
+            ? `Fetching next ${fetchLimit} (before UID ${fetchBeforeUid}, ${lookbackDays}d)…`
+            : fetchOffset > 0
+              ? `Fetching next ${fetchLimit} (offset ${fetchOffset}, ${lookbackDays}d)…`
+              : `Fetching Gmail ${scope} (${lookbackDays}d, batch ${fetchLimit})…`,
       phase: "fetch",
       current: 0,
       total: 0,
@@ -613,7 +631,9 @@ export function createTriageTools(
     const listed = await runTool(listInbox, {
       mailbox,
       limit: fetchLimit,
-      offset: fetchOffset,
+      // When a UID cursor is present, do not also skip by count.
+      offset: fetchBeforeUid != null ? 0 : fetchOffset,
+      beforeUid: fetchBeforeUid,
       lookbackDays,
       scope,
       tabs: tabs.length ? tabs : undefined,
@@ -1118,6 +1138,16 @@ export function createTriageTools(
     );
     const doneStats = summarizeGroupCounts(groups);
     const nextOffset = fetchOffset + listedCount;
+    let nextBeforeUid: number | undefined;
+    for (const m of listedMessages) {
+      const uidMatch = /^gmail-uid-(\d+)$/.exec(m.id);
+      if (!uidMatch) continue;
+      const uid = Number(uidMatch[1]);
+      if (!Number.isFinite(uid)) continue;
+      if (nextBeforeUid === undefined || uid < nextBeforeUid) {
+        nextBeforeUid = uid;
+      }
+    }
 
     emit(onStage, {
       label: `Done · fetched ${batchFetched} of batch ${pageLimit} · ${doneStats.senderCount} senders / ${doneStats.groupCount} subtype groups${
@@ -1147,6 +1177,7 @@ export function createTriageTools(
       fetchedCount: cards.length,
       batchFetched,
       nextOffset,
+      nextBeforeUid,
       hasMore,
       groups,
       scope,
@@ -1172,6 +1203,7 @@ export function createTriageTools(
     tabCounts?: Partial<Record<GmailTab, number>>;
     /** Pagination cursor for Sender Search Load more (survives refresh). */
     nextOffset?: number;
+    nextBeforeUid?: number;
     hasMore?: boolean;
     batchFetched?: number;
   };
@@ -1196,6 +1228,7 @@ export function createTriageTools(
       scope: result.scope,
       tabCounts: result.tabCounts,
       nextOffset: result.nextOffset,
+      nextBeforeUid: result.nextBeforeUid,
       hasMore: result.hasMore,
       batchFetched: result.batchFetched,
       ...boardMeta(),
@@ -1221,6 +1254,7 @@ export function createTriageTools(
       tabCounts: tabCountsFromCards(cards),
       // Keep pagination across Keep/Delete so Load more stays available.
       nextOffset: existing?.nextOffset,
+      nextBeforeUid: existing?.nextBeforeUid,
       hasMore: existing?.hasMore,
       batchFetched: existing?.batchFetched,
       ...boardMeta(),
@@ -1316,6 +1350,7 @@ export function createTriageTools(
       tabs?: GmailTab[];
       limit?: number;
       offset?: number;
+      beforeUid?: number;
       accumulate?: boolean;
     },
   ): Promise<TriageResult> => {
