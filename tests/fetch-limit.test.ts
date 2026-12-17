@@ -79,6 +79,18 @@ describe("live IMAP per-tab fetch limit (no leftover 50 cap)", () => {
     ).toBe(100);
   });
 
+  it("explicit multi-select tabs use fetch limit per tab (not classic all cap)", () => {
+    expect(
+      resolveLivePerTabFetchLimit({
+        scope: "all",
+        tabs: ["Primary", "Promotions", "Social"],
+        limit: 200,
+        mailFetchLimit: 200,
+        mailPerTabLimit: 25,
+      }),
+    ).toBe(200);
+  });
+
   it("source no longer contains Math.min(50, …) IMAP clamp", () => {
     const src = readFileSync(
       join(process.cwd(), "src/mail/gmail-imap.ts"),

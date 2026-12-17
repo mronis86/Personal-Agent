@@ -1,4 +1,4 @@
-import { scopeToTab } from "./categories.js";
+import { normalizeRequestedGmailTabs, scopeToTab } from "./categories.js";
 import { gmailTabFromLabels } from "./gmail-labels.js";
 import type {
   CleanupSuggestion,
@@ -616,7 +616,10 @@ export function createFixtureProvider(
       // Fixture mode returns the full matching sample set for the selected tab(s).
       // Optional offset/limit support multi-batch accumulate tests.
       const scope = input.scope ?? "primary";
-      const wanted = scopeToTab(scope);
+      const explicitTabs = normalizeRequestedGmailTabs(input.tabs);
+      const wanted = explicitTabs.length
+        ? null
+        : scopeToTab(scope);
       // Fixture samples are small — only honor an explicit perTabLimit.
       const perTab = Math.max(1, input.perTabLimit ?? 1000);
       const offset = Math.max(0, Number(input.offset) || 0);
@@ -633,15 +636,15 @@ export function createFixtureProvider(
         return rows.slice(offset, offset + lim);
       };
 
-      if (wanted === "all") {
-        const tabs: GmailTab[] = [
-          "Primary",
-          "Promotions",
-          "Social",
-          "Updates",
-        ];
+      const multiTabs: GmailTab[] | null = explicitTabs.length
+        ? explicitTabs
+        : wanted === "all"
+          ? ["Primary", "Promotions", "Social", "Updates"]
+          : null;
+
+      if (multiTabs) {
         const out: MessageSummary[] = [];
-        for (const tab of tabs) {
+        for (const tab of multiTabs) {
           out.push(
             ...applyPage(
               all.filter((m) => m.gmailTab === tab).slice(0, perTab),

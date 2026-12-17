@@ -21,6 +21,60 @@ describe("gmail tab-first triage", () => {
     expect(promotions.length).toBeGreaterThan(3);
   });
 
+  it("explicit tabs multi-select returns only those tabs", async () => {
+    const gmail = createFixtureProvider("gmail");
+    const mixed = await gmail.listMessages({
+      tabs: ["Primary", "Promotions", "Social"],
+      limit: 200,
+    });
+    expect(mixed.length).toBeGreaterThan(5);
+    expect(
+      mixed.every((m) =>
+        ["Primary", "Promotions", "Social"].includes(m.gmailTab || ""),
+      ),
+    ).toBe(true);
+    expect(mixed.some((m) => m.gmailTab === "Primary")).toBe(true);
+    expect(mixed.some((m) => m.gmailTab === "Promotions")).toBe(true);
+    expect(mixed.every((m) => m.gmailTab !== "Updates")).toBe(true);
+
+    const marketingAlias = await gmail.listMessages({
+      // normalizeRequestedGmailTabs maps Marketing → Promotions
+      tabs: ["Marketing"] as unknown as ["Promotions"],
+    });
+    expect(
+      marketingAlias.every((m) => m.gmailTab === "Promotions"),
+    ).toBe(true);
+    expect(marketingAlias.length).toBeGreaterThan(0);
+  });
+
+  it("triage with tabs accumulates Primary + Promotions only", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "pa-tabs-multi-"));
+    const config = loadConfig({
+      AUTH_TOKEN: "test-token-1234",
+      MAIL_MODE: "fixture",
+      DATA_DIR: dataDir,
+      DIGEST_ENABLED: "false",
+      MAIL_SCOPE: "primary",
+    } as NodeJS.ProcessEnv);
+    const triage = createTriageTools(
+      createMailServices(config),
+      config,
+      createHeuristicLlm(),
+    );
+    const result = await triage.triageMailbox("gmail", undefined, {
+      tabs: ["Primary", "Promotions"],
+    });
+    expect(result.tabs).toEqual(["Primary", "Promotions"]);
+    expect(result.tabCounts?.Primary).toBeGreaterThan(0);
+    expect(result.tabCounts?.Promotions).toBeGreaterThan(0);
+    expect(result.tabCounts?.Updates ?? 0).toBe(0);
+    expect(
+      result.cards.every((c) =>
+        ["Primary", "Promotions"].includes(String(c.gmailTab || "")),
+      ),
+    ).toBe(true);
+  });
+
   it("scan-all returns every tab with cards", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "pa-tabs-"));
     const config = loadConfig({

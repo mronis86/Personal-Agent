@@ -623,6 +623,9 @@ export function createAppServer(opts: {
               | "updates"
               | "forums"
               | "all";
+            tabs?: Array<
+              "Primary" | "Promotions" | "Social" | "Updates" | "Forums"
+            >;
             limit?: number;
             offset?: number;
             accumulate?: boolean;
@@ -630,6 +633,7 @@ export function createAppServer(opts: {
           const result = await triage.triageMailbox(body.mailbox ?? "gmail", undefined, {
             lookbackDays: body.lookbackDays,
             scope: body.scope,
+            tabs: body.tabs,
             limit: body.limit,
             offset: body.offset,
             accumulate: body.accumulate,
@@ -653,6 +657,9 @@ export function createAppServer(opts: {
               | "updates"
               | "forums"
               | "all";
+            tabs?: Array<
+              "Primary" | "Promotions" | "Social" | "Updates" | "Forums"
+            >;
             limit?: number;
             offset?: number;
             accumulate?: boolean;
@@ -682,6 +689,7 @@ export function createAppServer(opts: {
                 {
                   lookbackDays: body.lookbackDays,
                   scope: body.scope,
+                  tabs: body.tabs,
                   limit: body.limit,
                   offset: body.offset,
                   accumulate: body.accumulate,

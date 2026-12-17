@@ -11,6 +11,7 @@ import {
 import {
   BUILTIN_BOARD_CATEGORIES,
   createCategoryStore,
+  normalizeRequestedGmailTabs,
 } from "../mail/categories.js";
 import { displayGmailLabels } from "../mail/gmail-labels.js";
 import {
@@ -111,6 +112,8 @@ export type TriageResult = {
   groups?: SenderGroup[];
   usedFallback?: boolean;
   scope?: MailScope;
+  /** Explicit tabs when Sender Search multi-select drove the fetch. */
+  tabs?: GmailTab[];
   tabCounts?: Partial<Record<GmailTab, number>>;
   categoryModel?: ReturnType<
     ReturnType<typeof createCategoryStore>["getModel"]
@@ -449,6 +452,7 @@ export function createTriageTools(
     query?: string;
     lookbackDays?: number;
     scope?: MailScope;
+    tabs?: GmailTab[];
     perTabLimit?: number;
   }> = {
     name: "list_inbox",
@@ -458,6 +462,7 @@ export function createTriageTools(
     async execute(input) {
       const mailbox = input.mailbox ?? "gmail";
       const provider = mail.get(mailbox);
+      const tabs = normalizeRequestedGmailTabs(input.tabs);
       const messages = await provider.listMessages({
         mailbox,
         limit: input.limit ?? resolveMailFetchLimit(config),
@@ -465,6 +470,7 @@ export function createTriageTools(
         query: input.query,
         lookbackDays: input.lookbackDays ?? config.MAIL_LOOKBACK_DAYS,
         scope: input.scope ?? config.MAIL_SCOPE,
+        tabs: tabs.length ? tabs : undefined,
         perTabLimit: input.perTabLimit ?? config.MAIL_PER_TAB_LIMIT,
       });
       return { ok: true, effect: "read", data: { mailbox, messages } };
@@ -514,6 +520,8 @@ export function createTriageTools(
     opts?: {
       lookbackDays?: number;
       scope?: MailScope;
+      /** Explicit Gmail tabs (Sender Search multi-select). */
+      tabs?: GmailTab[];
       limit?: number;
       /** Newest-first skip for multi-batch "Load next N". */
       offset?: number;
@@ -526,8 +534,22 @@ export function createTriageTools(
     const fetchOffset = Math.max(0, Number(opts?.offset) || 0);
     const accumulate = Boolean(opts?.accumulate) && fetchOffset > 0;
     const lookbackDays = opts?.lookbackDays ?? config.MAIL_LOOKBACK_DAYS;
-    const scope = opts?.scope ?? config.MAIL_SCOPE;
+    const tabs = normalizeRequestedGmailTabs(opts?.tabs);
+    const tabToScope: Record<GmailTab, Exclude<MailScope, "all">> = {
+      Primary: "primary",
+      Promotions: "promotions",
+      Social: "social",
+      Updates: "updates",
+      Forums: "forums",
+    };
+    const scope: MailScope =
+      tabs.length > 1
+        ? "all"
+        : tabs.length === 1
+          ? tabToScope[tabs[0]!]
+          : (opts?.scope ?? config.MAIL_SCOPE);
     const llmBatchSize = Math.max(1, config.MAIL_BATCH_SIZE);
+    const multiExplicit = tabs.length > 1;
     log.info("triage start", {
       mailbox,
       fetchLimit,
@@ -535,6 +557,7 @@ export function createTriageTools(
       accumulate,
       lookbackDays,
       scope,
+      tabs: tabs.length ? tabs : undefined,
       llmBatchSize,
       mailMode: config.MAIL_MODE,
       fixtureCount:
@@ -542,8 +565,9 @@ export function createTriageTools(
     });
 
     emit(onStage, {
-      label:
-        scope === "all"
+      label: multiExplicit
+        ? `Scanning ${tabs.join(" + ")} (${lookbackDays}d, ≤${fetchLimit}/tab)…`
+        : scope === "all"
           ? `Scanning Gmail tabs (${lookbackDays}d, ≤${config.MAIL_PER_TAB_LIMIT}/tab)…`
           : fetchOffset > 0
             ? `Fetching next ${fetchLimit} (offset ${fetchOffset}, ${lookbackDays}d)…`
@@ -561,8 +585,11 @@ export function createTriageTools(
       offset: fetchOffset,
       lookbackDays,
       scope,
+      tabs: tabs.length ? tabs : undefined,
       perTabLimit:
-        scope === "all" ? config.MAIL_PER_TAB_LIMIT : fetchLimit,
+        scope === "all" && !tabs.length
+          ? config.MAIL_PER_TAB_LIMIT
+          : fetchLimit,
     });
     if (!listed.ok) {
       throw new Error(listed.error || "list_inbox failed");
@@ -1088,6 +1115,7 @@ export function createTriageTools(
       hasMore,
       groups,
       scope,
+      tabs: tabs.length ? tabs : undefined,
       tabCounts: tabCountsFromCards(cards),
       categoryModel: model,
     };
@@ -1239,6 +1267,7 @@ export function createTriageTools(
     opts?: {
       lookbackDays?: number;
       scope?: MailScope;
+      tabs?: GmailTab[];
       limit?: number;
       offset?: number;
       accumulate?: boolean;
