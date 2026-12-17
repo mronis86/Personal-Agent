@@ -357,12 +357,40 @@ code { background: #e7e5e4; padding: 0.1rem 0.35rem; border-radius: 4px; }
 }
 .work-indicator:not([hidden]) { display: flex; }
 .work-indicator[hidden] { display: none !important; }
+.work-indicator.is-delete {
+  background: #fff7ed;
+  border-color: #fed7aa;
+  color: #9a3412;
+}
+.work-indicator.is-delete .work-bar {
+  background: #ffedd5;
+}
+.work-indicator.is-delete .work-bar-fill {
+  background: linear-gradient(90deg, #fb923c, #c2410c);
+}
+.work-indicator.is-delete .work-eta,
+.work-indicator.is-delete .work-pct {
+  color: #c2410c;
+}
 .work-row {
   display: flex;
   align-items: center;
   gap: 0.4rem;
   flex-wrap: wrap;
   white-space: nowrap;
+}
+.work-spinner {
+  width: 0.85rem;
+  height: 0.85rem;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  flex-shrink: 0;
+  opacity: 0.85;
+  animation: work-spin 0.7s linear infinite;
+}
+@keyframes work-spin {
+  to { transform: rotate(360deg); }
 }
 .work-dots {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
@@ -397,6 +425,18 @@ code { background: #e7e5e4; padding: 0.1rem 0.35rem; border-radius: 4px; }
 .work-count {
   font-size: 0.8rem;
   color: #57534e;
+  font-variant-numeric: tabular-nums;
+}
+.board-busy .card-delete-actions button,
+.board-busy [data-group-delete],
+.board-busy [data-subtype-delete],
+.board-busy [data-group-keep],
+.board-busy [data-subtype-keep],
+.board-busy #btn-delete-all,
+.board-busy #btn-sender-delete-selected,
+.board-busy #btn-sender-keep-selected {
+  opacity: 0.55;
+  pointer-events: none;
 }
 
 .layout {

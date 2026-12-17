@@ -83,7 +83,10 @@ export function createMailActions(config: AppConfig, mail: MailServices) {
     };
   }
 
-  async function deleteMessages(items: DeleteRequestItem[]) {
+  async function deleteMessages(
+    items: DeleteRequestItem[],
+    opts?: { undoBatchId?: string },
+  ) {
     const gate = writesEnabled();
     if (!gate.ok) return { ok: false as const, error: gate.error, results: [] };
 
@@ -106,26 +109,50 @@ export function createMailActions(config: AppConfig, mail: MailServices) {
     }
 
     const succeeded = results.filter((r) => r.ok);
+    let undoBatchId: string | undefined;
     if (succeeded.length) {
+      const existing = audit.getUndoBatch();
+      const requestedId =
+        typeof opts?.undoBatchId === "string" && opts.undoBatchId.length > 0
+          ? opts.undoBatchId
+          : undefined;
+      // Client chunked deletes pass the same undoBatchId so Undo restores the
+      // whole confirm session, not only the last HTTP chunk.
+      const merge =
+        Boolean(requestedId) &&
+        Boolean(existing?.id) &&
+        existing!.id === requestedId;
       const batch: UndoBatch = {
-        id: randomUUID(),
+        id: requestedId || randomUUID(),
         at: new Date().toISOString(),
-        items: succeeded.map((r) => ({
-          messageId: r.messageId,
-          sender: r.sender,
-          subject: r.subject,
-          mailbox: "gmail",
-          previousAction: "trash" as const,
-        })),
+        items: [
+          ...(merge ? existing!.items : []),
+          ...succeeded.map((r) => ({
+            messageId: r.messageId,
+            sender: r.sender,
+            subject: r.subject,
+            mailbox: "gmail" as const,
+            previousAction: "trash" as const,
+          })),
+        ],
       };
+      // De-dupe by messageId if a chunk retries.
+      const seen = new Set<string>();
+      batch.items = batch.items.filter((it) => {
+        if (seen.has(it.messageId)) return false;
+        seen.add(it.messageId);
+        return true;
+      });
       audit.setUndoBatch(batch);
+      undoBatchId = batch.id;
     }
 
     return {
       ok: true as const,
       dryRun: config.WRITE_DRY_RUN,
       results,
-      undoneAvailable: succeeded.length > 0,
+      undoneAvailable: succeeded.length > 0 || Boolean(audit.getUndoBatch()?.items?.length),
+      undoBatchId,
     };
   }
 
