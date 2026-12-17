@@ -90,7 +90,11 @@ const viewColumnsBtn = document.getElementById("view-columns");
 const viewSenderBtn = document.getElementById("view-sender");
 const boardViewTabHint = document.getElementById("board-view-tab-hint");
 const btnLoadNextBatch = document.getElementById("btn-load-next-batch");
+const btnLoadNextBatchFoot = document.getElementById("btn-load-next-batch-foot");
 const senderBatchStatus = document.getElementById("sender-batch-status");
+const senderBatchStatusFoot = document.getElementById("sender-batch-status-foot");
+const senderBatchBarFoot = document.getElementById("sender-batch-bar-foot");
+const loadMoreButtons = [btnLoadNextBatch, btnLoadNextBatchFoot].filter(Boolean);
 
 // Idle: never show the working indicator.
 workIndicator.hidden = true;
@@ -583,7 +587,16 @@ async function loadPersistedBoard() {
     });
     updateUndoButton(Boolean(board.undoAvailable));
     const cards = Array.isArray(board.cards) ? board.cards : [];
+    if (typeof board.nextOffset === "number") {
+      fetchOffset = board.nextOffset;
+    } else if (cards.length) {
+      fetchOffset = cards.length;
+    }
+    if (typeof board.hasMore === "boolean") {
+      triageHasMore = board.hasMore;
+    }
     renderBoard(cards);
+    syncLoadNextButton();
     const fetched =
       typeof board.fetchedCount === "number"
         ? board.fetchedCount
@@ -1323,38 +1336,54 @@ function syncLoadNextButton() {
   const busy = isBoardBusy();
   const boardN = allCards.length;
   const loadedN = Math.max(fetchOffset, boardN);
-  if (btnLoadNextBatch) {
-    btnLoadNextBatch.hidden = boardView !== "sender";
-    const canLoad = triageHasMore && !busy && boardN > 0;
-    btnLoadNextBatch.disabled = !canLoad;
-    btnLoadNextBatch.setAttribute("aria-busy", busy ? "true" : "false");
-    btnLoadNextBatch.classList.toggle("is-busy", busy && boardView === "sender");
-    btnLoadNextBatch.title = busy
-      ? "Loading… wait until the current fetch finishes"
-      : triageHasMore
-        ? `Fetch the next ${lim} headers and merge into the same brand/sender groups`
-        : boardN
-          ? "No more messages in this lookback window — raise Fetch Limit or widen Days"
-          : "Run Triage first, then Load more to accumulate the next batch";
-    btnLoadNextBatch.textContent = busy
-      ? "Loading…"
-      : triageHasMore
-        ? `Load more · next ${lim}`
+  const inSender = boardView === "sender";
+  // Do not require boardN > 0 — after bulk delete the board can be empty while
+  // more mail still exists at the next offset.
+  const canLoad = triageHasMore && !busy;
+  const exhausted =
+    !triageHasMore && (boardN > 0 || fetchOffset > 0) && !busy;
+  const title = busy
+    ? "Loading… wait until the current fetch finishes"
+    : triageHasMore
+      ? `Fetch the next ${lim} headers and merge into the same brand/sender groups`
+      : exhausted
+        ? "Inbox exhausted for this lookback — raise Fetch Limit or widen Days, then Triage again"
+        : "Run Triage first, then Load more to accumulate the next batch";
+  const label = busy
+    ? "Loading…"
+    : triageHasMore
+      ? `Load more · next ${lim}`
+      : exhausted
+        ? "No more in lookback"
         : "Load more";
+  let statusText = `Batch size ${lim} (raise Fetch up to 500). Triage, then Load more to merge the next batch into the same groups.`;
+  if (busy && inSender) {
+    statusText = `Loading into the same sender groups… · on board ${boardN} · loaded ${loadedN}`;
+  } else if (exhausted) {
+    statusText = `On board ${boardN} · loaded ${loadedN} · inbox exhausted for this lookback — raise Fetch or widen Days`;
+  } else if (boardN || fetchOffset > 0) {
+    statusText = `On board ${boardN} · loaded ${loadedN}${
+      triageHasMore
+        ? ` · more available (next ${lim})`
+        : " · end of lookback window"
+    }`;
   }
-  if (senderBatchStatus) {
-    senderBatchStatus.hidden = boardView !== "sender";
-    if (busy && boardView === "sender") {
-      senderBatchStatus.textContent = `Loading into the same sender groups… · on board ${boardN} · loaded ${loadedN}`;
-    } else if (boardN) {
-      senderBatchStatus.textContent = `On board ${boardN} · loaded ${loadedN}${
-        triageHasMore
-          ? ` · more available (next ${lim})`
-          : " · end of lookback window"
-      }`;
-    } else {
-      senderBatchStatus.textContent = `Batch size ${lim} (raise Fetch up to 500). Triage, then Load more to merge the next batch into the same groups.`;
-    }
+  for (const btn of loadMoreButtons) {
+    btn.hidden = !inSender;
+    btn.disabled = !canLoad;
+    btn.setAttribute("aria-busy", busy ? "true" : "false");
+    btn.classList.toggle("is-busy", busy && inSender);
+    btn.classList.toggle("is-exhausted", exhausted && inSender);
+    btn.title = title;
+    btn.textContent = label;
+  }
+  for (const el of [senderBatchStatus, senderBatchStatusFoot]) {
+    if (!el) continue;
+    el.hidden = !inSender;
+    el.textContent = statusText;
+  }
+  if (senderBatchBarFoot) {
+    senderBatchBarFoot.hidden = !inSender || (!boardN && !fetchOffset && !triageHasMore);
   }
 }
 
@@ -2469,7 +2498,9 @@ async function runTriageBatch({ accumulate }) {
         `${result.headline || "Triage complete"}\n${
           accumulate ? "Merged into same brand/sender groups · " : ""
         }Fetched ${batch} of batch ${scope.limit} · on board ${n} · loaded ${loaded}${
-          result.hasMore ? " · more available" : ""
+          result.hasMore
+            ? " · more available — use Load more · next N"
+            : " · inbox exhausted for this lookback (raise Fetch or widen Days)"
         }${counts ? ` (${counts})` : ""}.`,
       );
     },
@@ -2480,16 +2511,21 @@ triageBtn.addEventListener("click", async () => {
   await runTriageBatch({ accumulate: false });
 });
 
-btnLoadNextBatch?.addEventListener("click", async () => {
+async function onLoadMoreClick() {
   if (!triageHasMore) {
     showToast(
-      "No more messages in this batch window — raise Limit or widen Days.",
+      "Inbox exhausted for this lookback — raise Fetch Limit or widen Days, then Triage again.",
       "warn",
     );
     return;
   }
   await runTriageBatch({ accumulate: true });
-});
+}
+for (const btn of loadMoreButtons) {
+  btn.addEventListener("click", () => {
+    void onLoadMoreClick();
+  });
+}
 
 digestBtn.addEventListener("click", async () => {
   append("system", "Running morning digest now (read-only; refreshes the board)…");

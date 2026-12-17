@@ -133,7 +133,7 @@
               Unsubscribe is link-first. <strong>Load more</strong> merges the next batch into the same brand/sender groups.
               <em>Occasional senders</em> folds 1–2 email senders that aren’t clear cleanup into one bottom group.
             </p>
-            <div class="sender-batch-bar">
+            <div class="sender-batch-bar sender-batch-bar-top">
               <button type="button" id="btn-load-next-batch" class="sender-load-more" hidden disabled title="Fetch the next batch and merge into the same brand/sender groups">
                 Load more
               </button>
@@ -146,6 +146,12 @@
               <button type="button" id="btn-sender-clear-selected" class="secondary">Clear</button>
             </div>
             <div id="sender-group-list" class="sender-group-list"></div>
+            <div id="sender-batch-bar-foot" class="sender-batch-bar sender-batch-bar-foot" hidden>
+              <button type="button" id="btn-load-next-batch-foot" class="sender-load-more" hidden disabled title="Fetch the next batch and merge into the same brand/sender groups">
+                Load more
+              </button>
+              <span id="sender-batch-status-foot" class="sender-batch-status" hidden></span>
+            </div>
           </div>
         </div>
 

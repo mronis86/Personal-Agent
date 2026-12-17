@@ -120,6 +120,31 @@ export type TriageResult = {
   >;
 };
 
+/**
+ * Whether the IMAP/fixture page was full — use the pre-suppress listed set so
+ * mid-session Trash does not flip hasMore to false and hide Load more.
+ * Multi-tab: any single tab that filled `pageLimit` means more may remain.
+ */
+export function computeBatchHasMore(opts: {
+  listedMessages: Array<{ gmailTab?: GmailTab | string | null }>;
+  pageLimit: number;
+  multiTab: boolean;
+}): boolean {
+  const pageLimit = Math.max(1, Number(opts.pageLimit) || 1);
+  const listed = opts.listedMessages || [];
+  if (!listed.length) return false;
+  if (!opts.multiTab) return listed.length >= pageLimit;
+  const counts = new Map<string, number>();
+  for (const m of listed) {
+    const tab = String(m.gmailTab || "_");
+    counts.set(tab, (counts.get(tab) || 0) + 1);
+  }
+  for (const n of counts.values()) {
+    if (n >= pageLimit) return true;
+  }
+  return false;
+}
+
 const TRIAGE_SYSTEM = [
   "You summarize personal email. Read-only.",
   "Output exactly two sections, in this order:",
@@ -579,6 +604,12 @@ export function createTriageTools(
       etaSeconds: null,
     });
 
+    const classicAllTabs = scope === "all" && !tabs.length;
+    const pageLimit = classicAllTabs
+      ? config.MAIL_PER_TAB_LIMIT
+      : fetchLimit;
+    const multiTab = classicAllTabs || tabs.length > 1;
+
     const listed = await runTool(listInbox, {
       mailbox,
       limit: fetchLimit,
@@ -586,10 +617,7 @@ export function createTriageTools(
       lookbackDays,
       scope,
       tabs: tabs.length ? tabs : undefined,
-      perTabLimit:
-        scope === "all" && !tabs.length
-          ? config.MAIL_PER_TAB_LIMIT
-          : fetchLimit,
+      perTabLimit: pageLimit,
     });
     if (!listed.ok) {
       throw new Error(listed.error || "list_inbox failed");
@@ -597,6 +625,13 @@ export function createTriageTools(
 
     const listedMessages = (listed.data as { messages: MessageSummary[] })
       .messages;
+    // Pagination must use the pre-suppress listed page (UID window size).
+    const listedCount = listedMessages.length;
+    const pageHasMore = computeBatchHasMore({
+      listedMessages,
+      pageLimit,
+      multiTab,
+    });
     // Hide messages already moved to Trash (or dry-run trashed) until undo/restore.
     const suppressed = readSuppressedTrashIds();
     const messages =
@@ -1049,9 +1084,9 @@ export function createTriageTools(
       };
     });
 
-    // Pagination uses pre-suppress batch size so mid-run deletes do not skew hasMore.
-    const batchFetched = cards.length;
-    const hasMore = batchFetched >= fetchLimit;
+    // Page size = pre-suppress listed count (not post-Trash cards.length).
+    const batchFetched = listedCount;
+    const hasMore = pageHasMore;
 
     // Multi-batch: fold this page into the prior board so sender groups accumulate.
     if (accumulate) {
@@ -1082,10 +1117,10 @@ export function createTriageTools(
       })),
     );
     const doneStats = summarizeGroupCounts(groups);
-    const nextOffset = fetchOffset + batchFetched;
+    const nextOffset = fetchOffset + listedCount;
 
     emit(onStage, {
-      label: `Done · fetched ${batchFetched} of batch ${fetchLimit} · ${doneStats.senderCount} senders / ${doneStats.groupCount} subtype groups${
+      label: `Done · fetched ${batchFetched} of batch ${pageLimit} · ${doneStats.senderCount} senders / ${doneStats.groupCount} subtype groups${
         accumulate ? ` · ${cards.length} total on board` : ""
       }.`,
       phase: "done",
@@ -1135,6 +1170,10 @@ export function createTriageTools(
     fetchedCount: number;
     scope?: MailScope;
     tabCounts?: Partial<Record<GmailTab, number>>;
+    /** Pagination cursor for Sender Search Load more (survives refresh). */
+    nextOffset?: number;
+    hasMore?: boolean;
+    batchFetched?: number;
   };
 
   function boardMeta() {
@@ -1156,6 +1195,9 @@ export function createTriageTools(
       fetchedCount: result.fetchedCount,
       scope: result.scope,
       tabCounts: result.tabCounts,
+      nextOffset: result.nextOffset,
+      hasMore: result.hasMore,
+      batchFetched: result.batchFetched,
       ...boardMeta(),
     };
     try {
@@ -1177,6 +1219,10 @@ export function createTriageTools(
       fetchedCount: cards.length,
       scope: existing?.scope,
       tabCounts: tabCountsFromCards(cards),
+      // Keep pagination across Keep/Delete so Load more stays available.
+      nextOffset: existing?.nextOffset,
+      hasMore: existing?.hasMore,
+      batchFetched: existing?.batchFetched,
       ...boardMeta(),
     };
     try {
