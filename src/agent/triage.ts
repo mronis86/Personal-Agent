@@ -315,6 +315,16 @@ export function createTriageTools(
     return suppressed;
   }
 
+  /**
+   * Drop messageIds trashed (or dry-run trashed) since fetch began.
+   * Needed so mid-triage / Sender Search deletes are not written back by saveLatestBoard.
+   */
+  function omitSuppressedCards(cards: TriageCard[]): TriageCard[] {
+    const suppressed = readSuppressedTrashIds();
+    if (!suppressed.size) return cards;
+    return cards.filter((c) => !suppressed.has(c.messageId));
+  }
+
   function readFeedbackEntries(): FeedbackEntry[] {
     if (!existsSync(feedbackPath)) return [];
     try {
@@ -733,7 +743,8 @@ export function createTriageTools(
         total,
         percent,
         etaSeconds,
-        cards: [...partialCards],
+        // Re-read audit so mid-classify Trash deletes do not keep painting on the board.
+        cards: omitSuppressedCards(partialCards),
         groupCount: groupStats.groupCount,
         senderCount: groupStats.senderCount,
       });
@@ -830,7 +841,7 @@ export function createTriageTools(
         total,
         percent: 72,
         etaSeconds: summarizeEtaGuess,
-        cards: [...partialCards],
+        cards: omitSuppressedCards(partialCards),
         groupCount: finalGroupStats.groupCount,
         senderCount: finalGroupStats.senderCount,
       });
@@ -905,7 +916,7 @@ export function createTriageTools(
             72 + Math.round(((batchIndex + 1) / batchCount) * 23),
           ),
           etaSeconds: Math.max(5, summarizeEtaGuess - summarizeElapsed),
-          cards: [...partialCards],
+          cards: omitSuppressedCards(partialCards),
           groupCount: finalGroupStats.groupCount,
           senderCount: finalGroupStats.senderCount,
         });
@@ -952,7 +963,7 @@ export function createTriageTools(
             summarizeEtaGuess -
               Math.floor((Date.now() - summarizeStarted) / 1000),
           ),
-          cards: [...partialCards],
+          cards: omitSuppressedCards(partialCards),
           groupCount: finalGroupStats.groupCount,
           senderCount: finalGroupStats.senderCount,
         });
@@ -970,7 +981,7 @@ export function createTriageTools(
         total,
         percent: 90,
         etaSeconds: null,
-        cards: [...partialCards],
+        cards: omitSuppressedCards(partialCards),
         groupCount: finalGroupStats.groupCount,
         senderCount: finalGroupStats.senderCount,
       });
@@ -1011,6 +1022,7 @@ export function createTriageTools(
       };
     });
 
+    // Pagination uses pre-suppress batch size so mid-run deletes do not skew hasMore.
     const batchFetched = cards.length;
     const hasMore = batchFetched >= fetchLimit;
 
@@ -1023,6 +1035,10 @@ export function createTriageTools(
         String(b.receivedAt || "").localeCompare(String(a.receivedAt || "")),
       );
     }
+
+    // Mid-triage Sender Search deletes write audit while this run still holds cards in memory.
+    // Drop them before progress/done emit and saveLatestBoard so Trash stays sticky.
+    cards = omitSuppressedCards(cards);
 
     const groups = clusterBySender(
       cards.map((c) => ({
@@ -1108,7 +1124,7 @@ export function createTriageTools(
       headline: result.headline,
       narrative: result.narrative,
       source: result.source,
-      cards: result.cards,
+      cards: omitSuppressedCards(result.cards || []),
       fetchedCount: result.fetchedCount,
       scope: result.scope,
       tabCounts: result.tabCounts,
@@ -1229,6 +1245,27 @@ export function createTriageTools(
     },
   ): Promise<TriageResult> => {
     const result = await triageMailbox(mailbox, onStage, opts);
+    // Final gate: anything trashed while this run was in flight stays off disk + return value.
+    const cards = omitSuppressedCards(result.cards || []);
+    if (cards.length !== result.cards.length) {
+      result.cards = cards;
+      result.fetchedCount = cards.length;
+      result.tabCounts = tabCountsFromCards(cards);
+      result.groups = clusterBySender(
+        cards.map((c) => ({
+          id: c.messageId,
+          from: c.from,
+          subject: c.subject,
+          snippet: c.summary,
+          labels: c.gmailLabels || [],
+          hasListUnsubscribe: c.hasListUnsubscribe,
+          listUnsubscribeUrl: c.listUnsubscribeUrl,
+          gmailTab: (c.gmailTab as GmailTab | null) ?? null,
+          category: c.category,
+          action: c.action,
+        })),
+      );
+    }
     saveLatestBoard(result);
     return result;
   };

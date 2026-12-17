@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  existsSync,
+  appendFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
@@ -204,6 +209,194 @@ describe("bulk delete updates persisted board (group-sized)", () => {
         server.close((err) => (err ? reject(err) : resolve())),
       );
     }
+  });
+
+  it("batch deletes a sender subtype (Delete N) via message UIDs", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "pa-sender-subtype-del-"));
+    const config = loadConfig({
+      AUTH_TOKEN: "test-token-1234",
+      MAIL_MODE: "fixture",
+      DATA_DIR: dataDir,
+      DIGEST_ENABLED: "false",
+      ALLOW_WRITE_ACTIONS: "true",
+      WRITE_DRY_RUN: "false",
+      MAIL_SCOPE: "all",
+      MAIL_FETCH_LIMIT: "200",
+    } as NodeJS.ProcessEnv);
+
+    const mail = createMailServices(config);
+    const triage = createTriageTools(mail, config, createHeuristicLlm());
+    const digest = startDigestScheduler(config, triage);
+    const actions = createMailActions(config, mail);
+    const server = createAppServer({ config, mail, triage, digest, actions });
+    const port = await listen(server);
+    const cookie = cookieHeader(config.AUTH_TOKEN);
+
+    try {
+      const triageRes = await triage.triageMailbox("gmail", undefined, {
+        scope: "all",
+      });
+      const promo = triageRes.cards.filter(
+        (c) =>
+          /amazon\.example\.com/i.test(c.from) &&
+          c.senderSubtype === "Promo/Marketing",
+      );
+      expect(promo.length).toBeGreaterThanOrEqual(1);
+      const before = triage.getLatestBoard()!.cards.length;
+
+      const delRes = await fetch(`http://127.0.0.1:${port}/api/mail/delete`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie,
+        },
+        body: JSON.stringify({
+          items: promo.map((c) => ({
+            messageId: c.messageId,
+            sender: c.from,
+            subject: c.subject,
+          })),
+        }),
+      });
+      expect(delRes.status).toBe(200);
+      const delBody = (await delRes.json()) as {
+        ok: boolean;
+        removedIds: string[];
+        cards: { messageId: string; senderSubtype?: string }[];
+      };
+      expect(delBody.ok).toBe(true);
+      expect(delBody.removedIds.length).toBe(promo.length);
+      for (const c of promo) {
+        expect(delBody.removedIds).toContain(c.messageId);
+        expect(delBody.cards.some((x) => x.messageId === c.messageId)).toBe(
+          false,
+        );
+      }
+      expect(delBody.cards.length).toBe(before - promo.length);
+      expect(
+        delBody.cards.filter(
+          (c) =>
+            /amazon\.example\.com/i.test(
+              triageRes.cards.find((t) => t.messageId === c.messageId)?.from ||
+                "",
+            ) && c.senderSubtype === "Promo/Marketing",
+        ).length,
+      ).toBe(0);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
+  });
+
+  it("rejects sender group keys as delete messageIds", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "pa-sender-bad-id-"));
+    const config = loadConfig({
+      AUTH_TOKEN: "test-token-1234",
+      MAIL_MODE: "fixture",
+      DATA_DIR: dataDir,
+      DIGEST_ENABLED: "false",
+      ALLOW_WRITE_ACTIONS: "true",
+      WRITE_DRY_RUN: "false",
+      MAIL_SCOPE: "all",
+    } as NodeJS.ProcessEnv);
+
+    const mail = createMailServices(config);
+    const triage = createTriageTools(mail, config, createHeuristicLlm());
+    const digest = startDigestScheduler(config, triage);
+    const actions = createMailActions(config, mail);
+    const server = createAppServer({ config, mail, triage, digest, actions });
+    const port = await listen(server);
+    const cookie = cookieHeader(config.AUTH_TOKEN);
+
+    try {
+      await triage.triageMailbox("gmail", undefined, { scope: "all" });
+      const before = triage.getLatestBoard()!.cards.length;
+
+      const delRes = await fetch(`http://127.0.0.1:${port}/api/mail/delete`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie,
+        },
+        body: JSON.stringify({
+          items: [
+            {
+              messageId: "amazon|amazon.example.com|Promo/Marketing",
+              sender: "Amazon",
+              subject: "group key should fail",
+            },
+          ],
+        }),
+      });
+      expect(delRes.status).toBe(400);
+      const delBody = (await delRes.json()) as {
+        error: string;
+        badIds?: string[];
+      };
+      expect(delBody.error).toMatch(/message UID/i);
+      expect(delBody.badIds?.[0]).toContain("|");
+      expect(triage.getLatestBoard()!.cards.length).toBe(before);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
+  });
+
+  it("mid-triage trash stays off the final saved board", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "pa-sender-race-"));
+    const config = loadConfig({
+      AUTH_TOKEN: "test-token-1234",
+      MAIL_MODE: "fixture",
+      DATA_DIR: dataDir,
+      DIGEST_ENABLED: "false",
+      ALLOW_WRITE_ACTIONS: "true",
+      WRITE_DRY_RUN: "false",
+      MAIL_SCOPE: "all",
+      MAIL_FETCH_LIMIT: "200",
+    } as NodeJS.ProcessEnv);
+
+    const mail = createMailServices(config);
+    const triage = createTriageTools(mail, config, createHeuristicLlm());
+
+    let victimId: string | null = null;
+
+    const result = await triage.triageMailbox(
+      "gmail",
+      (update) => {
+        if (victimId || typeof update === "string") return;
+        const cards = Array.isArray(update.cards) ? update.cards : [];
+        if (cards.length < 3) return;
+        const victim =
+          cards.find((c) => /amazon\.example\.com/i.test(c.from)) || cards[0];
+        if (!victim) return;
+        victimId = victim.messageId;
+        // Simulate a Trash write that lands while classify/sort is still running.
+        // Audit must be visible synchronously so omitSuppressedCards can drop it.
+        appendFileSync(
+          join(config.stateDir, "audit.jsonl"),
+          `${JSON.stringify({
+            id: "mid-triage-test",
+            at: new Date().toISOString(),
+            action: "trash",
+            messageId: victim.messageId,
+            sender: victim.from,
+            subject: victim.subject,
+            mailbox: "gmail",
+          })}\n`,
+          "utf8",
+        );
+        triage.removeCardsFromBoard([victim.messageId]);
+      },
+      { scope: "all" },
+    );
+
+    expect(victimId).toBeTruthy();
+    expect(result.cards.some((c) => c.messageId === victimId)).toBe(false);
+    expect(
+      triage.getLatestBoard()!.cards.some((c) => c.messageId === victimId),
+    ).toBe(false);
   });
 });
 
@@ -414,6 +607,10 @@ describe("frontend by-sender helpers", () => {
     expect(src).toMatch(/data-mail-expand/);
     expect(src).toMatch(/preferBrandDisplayNameClient/);
     expect(src).toMatch(/selectedMessageIds/);
+    expect(src).toMatch(/removedMessageIds/);
+    expect(src).toMatch(/isBoardBusy/);
+    expect(src).toMatch(/isMailMessageId/);
+    expect(src).toMatch(/guardSenderDelete/);
     expect(src).toMatch(/boardView/);
     expect(src).toMatch(/boardTwo\.hidden/);
     expect(src).toMatch(/boardSender\.hidden/);
@@ -428,6 +625,7 @@ describe("frontend by-sender helpers", () => {
     expect(html).toMatch(/id="sender-selection-bar"/);
     expect(html).toMatch(/id="btn-sender-delete-selected"/);
     expect(html).toMatch(/id="board-two"/);
+    expect(html).toMatch(/id="delete-confirm"/);
     expect(html).not.toMatch(/>By sender</);
     const css = readFileSync(join(process.cwd(), "public/styles.css"), "utf8");
     expect(css).toMatch(/\.kanban(?:-two)?\[hidden\]/);
