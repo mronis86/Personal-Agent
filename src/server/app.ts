@@ -628,6 +628,7 @@ export function createAppServer(opts: {
             >;
             limit?: number;
             offset?: number;
+            beforeUid?: number;
             accumulate?: boolean;
           };
           const result = await triage.triageMailbox(body.mailbox ?? "gmail", undefined, {
@@ -636,6 +637,7 @@ export function createAppServer(opts: {
             tabs: body.tabs,
             limit: body.limit,
             offset: body.offset,
+            beforeUid: body.beforeUid,
             accumulate: body.accumulate,
           });
           noteLiveFetchSuccess(
@@ -662,6 +664,7 @@ export function createAppServer(opts: {
             >;
             limit?: number;
             offset?: number;
+            beforeUid?: number;
             accumulate?: boolean;
           };
 
@@ -692,6 +695,7 @@ export function createAppServer(opts: {
                   tabs: body.tabs,
                   limit: body.limit,
                   offset: body.offset,
+                  beforeUid: body.beforeUid,
                   accumulate: body.accumulate,
                 },
               );

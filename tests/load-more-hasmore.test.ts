@@ -105,7 +105,8 @@ describe("Load more UI guards", () => {
     expect(js).toMatch(/triageHasMore && !busy/);
     expect(js).not.toMatch(/triageHasMore && !busy && boardN > 0/);
     expect(js).toMatch(/Load more · next/);
-    expect(js).toMatch(/inbox exhausted for this lookback/);
+    expect(js).toMatch(/no more in selected tabs/);
+    expect(js).toMatch(/nextBeforeUid|fetchBeforeUid/);
     expect(js).toMatch(/board\.hasMore/);
     expect(js).toMatch(/board\.nextOffset/);
     expect(js).toMatch(/btn-load-next-batch-foot|btnLoadNextBatchFoot/);

@@ -91,8 +91,15 @@ export type ListInboxInput = {
   /**
    * Skip this many newest messages before taking `limit` (multi-batch
    * "Load more" for large unread piles). Newest-first paging.
+   * Prefer `beforeUid` for live IMAP — count offset alone fails when SEARCH
+   * truncates the UID set.
    */
   offset?: number;
+  /**
+   * Exclusive UID cursor for live IMAP "Load more": return the newest `limit`
+   * matches with UID strictly less than this value (older than the prior page).
+   */
+  beforeUid?: number;
   query?: string;
   /** Override config lookback (days). */
   lookbackDays?: number;

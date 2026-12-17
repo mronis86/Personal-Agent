@@ -57,6 +57,8 @@ let expandedMessageIds = new Set();
 let removedMessageIds = new Set();
 /** Newest-first offset for multi-batch Sender Search / triage. */
 let fetchOffset = 0;
+/** Live IMAP UID cursor for Load more (preferred over count offset). */
+let fetchBeforeUid = null;
 let triageHasMore = false;
 let lastConn = null;
 let actionInFlight = false;
@@ -292,6 +294,11 @@ function applyBoardFromResult(result) {
       fetchOffset = result.nextOffset;
     } else {
       fetchOffset = result.cards.length;
+    }
+    if (typeof result.nextBeforeUid === "number" && result.nextBeforeUid > 1) {
+      fetchBeforeUid = result.nextBeforeUid;
+    } else if (!result.hasMore) {
+      fetchBeforeUid = null;
     }
     triageHasMore = Boolean(result.hasMore);
     renderBoard(result.cards);
@@ -591,6 +598,9 @@ async function loadPersistedBoard() {
       fetchOffset = board.nextOffset;
     } else if (cards.length) {
       fetchOffset = cards.length;
+    }
+    if (typeof board.nextBeforeUid === "number" && board.nextBeforeUid > 1) {
+      fetchBeforeUid = board.nextBeforeUid;
     }
     if (typeof board.hasMore === "boolean") {
       triageHasMore = board.hasMore;
@@ -1347,25 +1357,25 @@ function syncLoadNextButton() {
     : triageHasMore
       ? `Fetch the next ${lim} headers and merge into the same brand/sender groups`
       : exhausted
-        ? "Inbox exhausted for this lookback — raise Fetch Limit or widen Days, then Triage again"
+        ? "No more messages in the selected tabs for this Days window — widen Days, then Triage again"
         : "Run Triage first, then Load more to accumulate the next batch";
   const label = busy
     ? "Loading…"
     : triageHasMore
       ? `Load more · next ${lim}`
       : exhausted
-        ? "No more in lookback"
+        ? "No more in selected tabs"
         : "Load more";
   let statusText = `Batch size ${lim} (raise Fetch up to 500). Triage, then Load more to merge the next batch into the same groups.`;
   if (busy && inSender) {
     statusText = `Loading into the same sender groups… · on board ${boardN} · loaded ${loadedN}`;
   } else if (exhausted) {
-    statusText = `On board ${boardN} · loaded ${loadedN} · inbox exhausted for this lookback — raise Fetch or widen Days`;
-  } else if (boardN || fetchOffset > 0) {
+    statusText = `On board ${boardN} · loaded ${loadedN} · no more in selected tabs for this Days window — widen Days to include older mail`;
+  } else if (boardN || fetchOffset > 0 || fetchBeforeUid) {
     statusText = `On board ${boardN} · loaded ${loadedN}${
       triageHasMore
         ? ` · more available (next ${lim})`
-        : " · end of lookback window"
+        : " · end of selected tabs for this Days window"
     }`;
   }
   for (const btn of loadMoreButtons) {
@@ -1383,7 +1393,8 @@ function syncLoadNextButton() {
     el.textContent = statusText;
   }
   if (senderBatchBarFoot) {
-    senderBatchBarFoot.hidden = !inSender || (!boardN && !fetchOffset && !triageHasMore);
+    senderBatchBarFoot.hidden =
+      !inSender || (!boardN && !fetchOffset && !fetchBeforeUid && !triageHasMore);
   }
 }
 
@@ -2453,15 +2464,18 @@ async function runTriageBatch({ accumulate }) {
     selectedBoardTabs = [activeBoardTab];
     persistSelectedBoardTabs();
   }
-  const offset = accumulate ? fetchOffset : 0;
+  const offset = accumulate && !fetchBeforeUid ? fetchOffset : 0;
+  const beforeUid = accumulate && fetchBeforeUid ? fetchBeforeUid : undefined;
   if (!accumulate) {
     fetchOffset = 0;
+    fetchBeforeUid = null;
     triageHasMore = false;
   }
   const body = {
     ...scope,
     offset,
     accumulate: Boolean(accumulate),
+    ...(beforeUid ? { beforeUid } : {}),
     ...(senderTabs?.length ? { tabs: senderTabs } : {}),
   };
   const tabLabel = senderTabs?.length
@@ -2470,9 +2484,11 @@ async function runTriageBatch({ accumulate }) {
   append(
     "system",
     accumulate
-      ? `Loading more · next ${scope.limit} into the same sender groups (offset ${offset}${
-          senderTabs?.length ? `, ${tabLabel}` : ""
-        })…`
+      ? `Loading more · next ${scope.limit} into the same sender groups (${
+          beforeUid
+            ? `before UID ${beforeUid}`
+            : `offset ${offset}`
+        }${senderTabs?.length ? `, ${tabLabel}` : ""})…`
       : senderTabs?.length
         ? `Triaging ${tabLabel} (last ${scope.lookbackDays}d, batch ${scope.limit}/tab)…`
         : scope.scope === "all"
@@ -2500,7 +2516,7 @@ async function runTriageBatch({ accumulate }) {
         }Fetched ${batch} of batch ${scope.limit} · on board ${n} · loaded ${loaded}${
           result.hasMore
             ? " · more available — use Load more · next N"
-            : " · inbox exhausted for this lookback (raise Fetch or widen Days)"
+            : " · no more in selected tabs for this Days window (widen Days for older mail)"
         }${counts ? ` (${counts})` : ""}.`,
       );
     },
@@ -2514,7 +2530,7 @@ triageBtn.addEventListener("click", async () => {
 async function onLoadMoreClick() {
   if (!triageHasMore) {
     showToast(
-      "Inbox exhausted for this lookback — raise Fetch Limit or widen Days, then Triage again.",
+      "No more messages in the selected tabs for this Days window — widen Days, then Triage again.",
       "warn",
     );
     return;
