@@ -241,10 +241,26 @@ function startWorkingIndicator(targetButton, initialStage) {
       if (p.etaSeconds == null) workEta.textContent = "";
       else workEta.textContent = formatEta(p.etaSeconds);
 
-      if (Array.isArray(payload.cards)) {
-        renderBoard(payload.cards);
-      } else if (Array.isArray(p.cards)) {
-        renderBoard(p.cards);
+      const incoming = Array.isArray(payload.cards)
+        ? payload.cards
+        : Array.isArray(p.cards)
+          ? p.cards
+          : null;
+      if (incoming) {
+        // Mid-Load-more stages often emit [] or the new batch only. Never wipe a
+        // non-empty board with an empty progress payload; merge batch cards so
+        // "on board" / Loaded stay cumulative instead of resetting to batch size.
+        if (allCards.length > 0 && incoming.length === 0) {
+          // keep current board
+        } else if (allCards.length > 0 && incoming.length > 0) {
+          const byId = new Map(allCards.map((c) => [c.messageId, c]));
+          for (const c of incoming) {
+            if (c && c.messageId) byId.set(c.messageId, c);
+          }
+          renderBoard([...byId.values()]);
+        } else {
+          renderBoard(incoming);
+        }
       }
     },
     stop() {
@@ -299,10 +315,17 @@ async function waitForTask(taskId, controller, onDone) {
 function applyBoardFromResult(result) {
   if (!result) return;
   if (Array.isArray(result.cards)) {
+    const cardN = result.cards.length;
+    const fetchedHint =
+      result.fetchedCount ??
+      result.messages?.length ??
+      result.summary?.fetchedCount ??
+      cardN;
+    // Cumulative loaded count — never shrink to a single-batch size after Load more.
     if (typeof result.nextOffset === "number") {
-      fetchOffset = result.nextOffset;
+      fetchOffset = Math.max(result.nextOffset, Number(fetchedHint) || 0, cardN);
     } else {
-      fetchOffset = result.cards.length;
+      fetchOffset = Math.max(Number(fetchedHint) || 0, cardN);
     }
     if (typeof result.nextBeforeUid === "number" && result.nextBeforeUid > 1) {
       fetchBeforeUid = result.nextBeforeUid;
@@ -312,11 +335,7 @@ function applyBoardFromResult(result) {
     triageHasMore = Boolean(result.hasMore);
     renderBoard(result.cards);
     syncLoadNextButton();
-    const fetched =
-      result.fetchedCount ??
-      result.messages?.length ??
-      result.summary?.fetchedCount ??
-      result.cards.length;
+    const fetched = fetchedHint;
     if (lastStatus) {
       lastStatus.fetchedCount = fetched;
       statusEl.textContent = formatStatusLine(lastStatus, fetched);
@@ -1505,6 +1524,7 @@ function syncLoadNextButton() {
   const lim = currentFetchLimitLabel();
   const busy = isBoardBusy();
   const boardN = allCards.length;
+  // Loaded = cumulative across Triage + Load more (fetchOffset from nextOffset).
   const loadedN = Math.max(fetchOffset, boardN);
   const inSender = boardView === "sender";
   const unreadEst = unreadEstimateForCopy();
@@ -2715,9 +2735,17 @@ async function runTriageBatch({ accumulate }) {
     startBody: body,
     onSuccess: (result) => {
       applyBoardFromResult(result);
-      const n = Array.isArray(result.cards) ? result.cards.length : 0;
+      const n = Array.isArray(result.cards)
+        ? result.cards.length
+        : allCards.length;
       const batch = result.batchFetched ?? n;
-      const loaded = result.nextOffset ?? fetchOffset;
+      // Prefer cumulative nextOffset / fetchedCount over this-batch size.
+      const loaded = Math.max(
+        Number(result.nextOffset) || 0,
+        Number(result.fetchedCount) || 0,
+        n,
+        fetchOffset,
+      );
       const unreadEst = unreadEstimateForCopy();
       const ofUnread = unreadEst != null ? ` of ~${unreadEst} unread` : "";
       const counts = result.tabCounts
