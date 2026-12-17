@@ -736,9 +736,28 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
   align-items: center;
   gap: 0.55rem;
 }
+.sender-load-more {
+  background: #0f766e;
+  color: #fff;
+  border: 0;
+  font-weight: 600;
+  min-height: 2.5rem;
+  padding: 0.55rem 1.15rem;
+  box-shadow: 0 1px 0 rgba(15, 118, 110, 0.25);
+}
+.sender-load-more:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.sender-load-more.is-busy {
+  cursor: wait;
+}
 .sender-batch-status {
   color: var(--muted);
   font-size: 0.8rem;
+  line-height: 1.35;
+  flex: 1 1 12rem;
+  min-width: 0;
 }
 .sender-selection-bar {
   display: flex;
@@ -956,9 +975,161 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
 
 @media (max-width: 720px) {
   main { padding: 0.5rem; }
-  .topbar { align-items: flex-start; }
+  .topbar {
+    align-items: flex-start;
+    gap: 0.55rem;
+  }
   .topbar .status { flex-basis: 100%; order: 3; }
-  .actions { margin-left: 0; }
+  .status-stack { flex-basis: 100%; }
+  .triage-controls {
+    width: 100%;
+    align-items: stretch;
+  }
+  .scope-seg {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .scope-btn {
+    padding: 0.55rem 0.45rem !important;
+    min-height: 2.6rem;
+    white-space: normal;
+    line-height: 1.2;
+  }
+  .mini-field input {
+    width: 100%;
+    min-height: 2.4rem;
+  }
+  .actions,
+  .actions-primary {
+    margin-left: 0;
+    width: 100%;
+  }
+  .actions-primary button,
+  .actions button {
+    flex: 1 1 auto;
+    min-height: 2.6rem;
+  }
+  .gmail-tab-bar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.4rem;
+  }
+  .gmail-tab {
+    width: 100%;
+    min-height: 2.6rem;
+    padding: 0.5rem 0.55rem !important;
+    border-radius: 10px !important;
+    white-space: normal;
+    line-height: 1.2;
+  }
+  .board-view-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.55rem;
+  }
+  .board-view-label {
+    min-width: 0;
+  }
+  .view-seg {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .view-btn {
+    width: 100%;
+    min-height: 2.7rem;
+    padding: 0.55rem 0.5rem;
+    white-space: normal;
+    line-height: 1.2;
+  }
+  .view-btn + .view-btn {
+    border-left: 0;
+    border-top: 0;
+  }
+  .sender-group-summary {
+    margin-left: 0;
+    width: 100%;
+    line-height: 1.35;
+  }
+  .sender-batch-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .sender-load-more {
+    width: 100%;
+    min-height: 2.85rem;
+    font-size: 1rem;
+  }
+  .sender-batch-status {
+    flex: 0 0 auto;
+  }
+  .sender-selection-bar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.45rem;
+  }
+  .sender-selection-bar button {
+    width: 100%;
+    min-height: 2.6rem;
+  }
+  .sender-group {
+    padding: 0.65rem 0.7rem;
+  }
+  .sender-group-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .sender-group-title-row {
+    flex: 1 1 auto;
+    width: 100%;
+    align-items: flex-start;
+    gap: 0.5rem;
+  }
+  .sender-group-title {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: unset;
+    line-height: 1.3;
+  }
+  .sender-group-meta {
+    width: 100%;
+    padding-left: 1.9rem;
+  }
+  .sender-group-actions {
+    width: 100%;
+  }
+  .sender-group-actions button,
+  .sender-subtype-actions button {
+    flex: 1 1 calc(50% - 0.25rem);
+    min-height: 2.5rem;
+    white-space: normal;
+    line-height: 1.2;
+  }
+  .sender-check-label input {
+    width: 1.2rem;
+    height: 1.2rem;
+  }
+  .sender-subtype-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .sender-subtype-actions {
+    margin-left: 0;
+    width: 100%;
+  }
+  .sender-mail-row {
+    gap: 0.5rem;
+  }
+  .sender-mail-toggle {
+    gap: 0.35rem;
+  }
+  .sender-mail-preview {
+    margin-left: 0.35rem;
+  }
   .kanban,
   .kanban-two {
     grid-template-columns: 1fr;
@@ -975,5 +1146,16 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
     width: auto;
     bottom: 0.5rem;
     max-height: 60vh;
+  }
+}
+
+@media (max-width: 420px) {
+  .scope-seg,
+  .gmail-tab-bar {
+    grid-template-columns: 1fr 1fr;
+  }
+  .sender-group-actions button,
+  .sender-subtype-actions button {
+    flex-basis: 100%;
   }
 }

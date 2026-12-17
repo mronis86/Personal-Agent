@@ -130,11 +130,12 @@
             <p class="column-hint">
               Cleanup mode: multi-select Gmail tabs (Primary, Social, Promotions; Updates optional), then Triage to fetch those via X-GM-RAW and accumulate into sender groups.
               Brand-level masters with nested subtypes; subtype or per-email select; expand to confirm; Trash-only delete with confirm.
-              Unsubscribe is link-first; use Load next N for more batches.
+              Unsubscribe is link-first. <strong>Load more</strong> merges the next batch into the same brand/sender groups.
+              <em>Occasional senders</em> folds 1–2 email senders that aren’t clear cleanup into one bottom group.
             </p>
             <div class="sender-batch-bar">
-              <button type="button" id="btn-load-next-batch" class="secondary" hidden disabled>
-                Load next 200
+              <button type="button" id="btn-load-next-batch" class="sender-load-more" hidden disabled title="Fetch the next batch and merge into the same brand/sender groups">
+                Load more
               </button>
               <span id="sender-batch-status" class="sender-batch-status" hidden></span>
             </div>

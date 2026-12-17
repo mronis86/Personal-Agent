@@ -19,8 +19,9 @@
  * 5. Other — everything else (account messages, support, personal, etc.).
  *
  * **Cleanup ranking** — Sender Search prioritizes bulk/promo candidates
- * (high count, List-Unsubscribe, Promo subtype, suggested-delete). Low-volume
- * singletons collapse under an "Other / low volume" bucket.
+ * (high count, List-Unsubscribe, Promo subtype, suggested-delete). Occasional
+ * senders (only 1–2 emails, no clear cleanup signals) collapse under an
+ * "Occasional senders" bucket at the bottom.
  *
  * Grouping runs on header-level fields only (from, subject, snippet, labels,
  * hasListUnsubscribe). No LLM required.
@@ -46,9 +47,12 @@ export const SENDER_SUBTYPES: SenderSubtype[] = [
   "Other",
 ];
 
-/** Synthetic rollup key for deprioritized singletons. */
+/** Synthetic rollup key for deprioritized 1–2 email senders. */
 export const LOW_VOLUME_BUCKET_KEY = "__other_low_volume__";
-export const LOW_VOLUME_BUCKET_LABEL = "Other / low volume";
+/** Collapsed bucket for senders with only 1–2 emails that aren’t clear cleanup. */
+export const LOW_VOLUME_BUCKET_LABEL = "Occasional senders";
+export const LOW_VOLUME_BUCKET_HINT =
+  "Senders with only 1–2 emails that aren’t clear cleanup targets";
 
 /** Personal / webmail hosts — do not merge different people by domain alone. */
 const SHARED_MAIL_HOSTS = new Set([
@@ -531,7 +535,7 @@ export type SenderRollup = {
   deleteCount: number;
   /** Higher = better bulk-cleanup candidate */
   cleanupScore: number;
-  /** True when this is the synthetic low-volume bucket */
+  /** True when this is the synthetic occasional-senders bucket */
   isLowVolumeBucket?: boolean;
   subtypes: Array<{
     subtype: SenderSubtype;
@@ -542,9 +546,9 @@ export type SenderRollup = {
 };
 
 export type RollupOptions = {
-  /** Collapse count===1 / low-score rows into one bucket (default true). */
+  /** Collapse count≤2 / low-score rows into one bucket (default true). */
   bucketLowVolume?: boolean;
-  /** Minimum cleanup score to stay as a top-level row when count is 1. */
+  /** Minimum cleanup score to stay as a top-level row when count is ≤2. */
   lowVolumeScoreFloor?: number;
 };
 
@@ -563,9 +567,9 @@ export function scoreCleanupCandidate(input: {
   score += input.promoCount * 28;
   score += input.deleteCount * 22;
   if (input.bulkFrom) score += 15;
-  // Deprioritize true singletons without marketing signals.
+  // Deprioritize 1–2 email senders without marketing / delete signals.
   if (
-    input.count === 1 &&
+    input.count <= 2 &&
     !input.hasListUnsubscribe &&
     input.promoCount === 0 &&
     input.deleteCount === 0
@@ -693,11 +697,11 @@ export function rollupBySender(
   const featured: SenderRollup[] = [];
   const low: SenderRollup[] = [];
   for (const r of rollups) {
-    const isSingletonNoise =
+    const isOccasionalNoise =
       bucketLowVolume &&
-      r.count === 1 &&
+      r.count <= 2 &&
       r.cleanupScore < lowVolumeScoreFloor;
-    if (isSingletonNoise) low.push(r);
+    if (isOccasionalNoise) low.push(r);
     else featured.push(r);
   }
 
@@ -709,7 +713,7 @@ export function rollupBySender(
 
   if (low.length === 0) return featured;
 
-  // One collapsed bucket at the bottom for leftover singletons.
+  // One collapsed bucket at the bottom for leftover 1–2 email senders.
   const bucketSubjects: string[] = [];
   const bucketIds: string[] = [];
   let bucketUnsub = false;
