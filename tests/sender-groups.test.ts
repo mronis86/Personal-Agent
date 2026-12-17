@@ -672,6 +672,18 @@ describe("frontend by-sender helpers", () => {
     expect(css).toMatch(/\.gmail-tab-bar\.multi-select/);
     expect(css).toMatch(/@media \(max-width:\s*720px\)/);
     expect(css).toMatch(/sender-group-head/);
+    // Mobile Sender Search: wrap brand/subtype names instead of clipping.
+    expect(css).toMatch(
+      /\.sender-group-title-row\s*\{[^}]*flex-wrap:\s*wrap/s,
+    );
+    expect(css).toMatch(
+      /@media \(max-width:\s*720px\)\s*\{[\s\S]*?\.sender-group-title\s*\{[\s\S]*?white-space:\s*normal[\s\S]*?overflow-wrap:\s*anywhere/,
+    );
+    expect(css).toMatch(
+      /@media \(max-width:\s*720px\)\s*\{[\s\S]*?\.sender-group-meta\s*\{[\s\S]*?flex:\s*1\s+1\s+100%/,
+    );
+    expect(css).toMatch(/\.sender-subtype-label\s*\{[^}]*overflow-wrap:\s*anywhere/s);
+    expect(src).toMatch(/sender-subtype-label" title="/);
   });
 
   it("fixture provider exposes Amazon listUnsubscribeUrl on promo", async () => {

@@ -1815,9 +1815,9 @@ function createSenderGroupElement(group) {
               subSome ? "data-indeterminate=\"1\"" : ""
             } />
           </label>
-          <div class="sender-subtype-label">${escapeHtml(s.subtype)} · ${
-            s.cards.length
-          }</div>
+          <div class="sender-subtype-label" title="${escapeHtml(
+            `${s.subtype} · ${s.cards.length}`,
+          )}">${escapeHtml(s.subtype)} · ${s.cards.length}</div>
           <div class="sender-subtype-actions">
             <button type="button" class="danger" data-subtype-delete data-subtype="${escapeHtml(
               s.subtype,

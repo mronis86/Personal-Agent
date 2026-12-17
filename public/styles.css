@@ -975,6 +975,7 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
 }
 .sender-group-title-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.45rem;
   min-width: 0;
@@ -992,6 +993,7 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
 .sender-group-title {
   font-weight: 600;
   font-size: 0.98rem;
+  flex: 1 1 10rem;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1002,7 +1004,8 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
   flex-wrap: wrap;
   gap: 0.35rem;
   align-items: center;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 .sender-group-actions {
   display: flex;
@@ -1029,6 +1032,15 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
   letter-spacing: 0.03em;
   text-transform: uppercase;
   color: var(--muted);
+  flex: 1 1 8rem;
+  min-width: 0;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.sender-mail-from {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .sender-subject-list {
   margin: 0;
@@ -1176,19 +1188,25 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
   }
   .sender-group-title-row {
     flex: 1 1 auto;
+    flex-wrap: wrap;
     width: 100%;
     align-items: flex-start;
     gap: 0.5rem;
   }
   .sender-group-title {
+    flex: 1 1 0;
+    min-width: 0;
     white-space: normal;
     overflow: visible;
     text-overflow: unset;
+    overflow-wrap: anywhere;
+    word-break: break-word;
     line-height: 1.3;
   }
   .sender-group-meta {
+    flex: 1 1 100%;
     width: 100%;
-    padding-left: 1.9rem;
+    padding-left: 2.8rem;
   }
   .sender-group-actions {
     width: 100%;
@@ -1200,15 +1218,25 @@ dialog::backdrop { background: rgba(28, 25, 23, 0.35); }
     white-space: normal;
     line-height: 1.2;
   }
+  .sender-check-label {
+    flex: 0 0 auto;
+  }
   .sender-check-label input {
     width: 1.2rem;
     height: 1.2rem;
   }
   .sender-subtype-head {
-    flex-direction: column;
-    align-items: stretch;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .sender-subtype-label {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: normal;
   }
   .sender-subtype-actions {
+    flex: 1 1 100%;
     margin-left: 0;
     width: 100%;
   }
