@@ -105,7 +105,7 @@ export type TriageResult = {
   fetchedCount: number;
   /** Messages pulled in this batch only (before accumulate merge). */
   batchFetched?: number;
-  /** Next offset for "Load next N" (newest-first paging). */
+  /** Next offset for "Load more" (newest-first paging). */
   nextOffset?: number;
   /** True when this batch filled the requested limit (more may remain). */
   hasMore?: boolean;
@@ -523,9 +523,9 @@ export function createTriageTools(
       /** Explicit Gmail tabs (Sender Search multi-select). */
       tabs?: GmailTab[];
       limit?: number;
-      /** Newest-first skip for multi-batch "Load next N". */
+      /** Newest-first skip for multi-batch "Load more". */
       offset?: number;
-      /** Merge this batch into the existing saved board (same sender groups). */
+      /** Merge this batch into the existing saved board (same brand/sender groups). */
       accumulate?: boolean;
     },
   ): Promise<TriageResult> {

@@ -522,7 +522,7 @@ describe("sender rollup for collapsed Sender Search list", () => {
     expect(rollups[0]!.subtypes.length).toBeGreaterThanOrEqual(1);
   });
 
-  it("ranks cleanup candidates above low-volume singletons", () => {
+  it("ranks cleanup candidates above occasional 1–2 email senders", () => {
     const msgs = [
       {
         id: "p1",
@@ -565,6 +565,22 @@ describe("sender rollup for collapsed Sender Search list", () => {
         labels: ["INBOX"],
         gmailTab: "Primary" as const,
       },
+      {
+        id: "n1",
+        from: "Nora Neighbor <nora@example.net>",
+        subject: "Quick hello",
+        snippet: "Hope you're well",
+        labels: ["INBOX"],
+        gmailTab: "Primary" as const,
+      },
+      {
+        id: "n2",
+        from: "Nora Neighbor <nora@example.net>",
+        subject: "One more thing",
+        snippet: "Tiny follow-up",
+        labels: ["INBOX"],
+        gmailTab: "Primary" as const,
+      },
     ];
 
     const promoScore = scoreCleanupCandidate({
@@ -580,14 +596,22 @@ describe("sender rollup for collapsed Sender Search list", () => {
       deleteCount: 0,
       promoCount: 0,
     });
+    const duoScore = scoreCleanupCandidate({
+      count: 2,
+      hasListUnsubscribe: false,
+      deleteCount: 0,
+      promoCount: 0,
+    });
     expect(promoScore).toBeGreaterThan(soloScore);
+    expect(promoScore).toBeGreaterThan(duoScore);
 
     const rollups = rollupBySender(msgs);
     expect(rollups[0]!.displayName).toMatch(/deal bot/i);
     expect(rollups[0]!.count).toBe(3);
     const bucket = rollups.find((r) => r.key === LOW_VOLUME_BUCKET_KEY);
     expect(bucket).toBeTruthy();
-    expect(bucket!.count).toBe(1);
+    expect(bucket!.displayName).toBe("Occasional senders");
+    expect(bucket!.count).toBe(3);
     expect(bucket!.isLowVolumeBucket).toBe(true);
   });
 });
@@ -598,9 +622,12 @@ describe("frontend by-sender helpers", () => {
     expect(src).toMatch(/rollupCardsBySender/);
     expect(src).toMatch(/registrableDomainClient/);
     expect(src).toMatch(/scoreCleanupClient/);
-    expect(src).toMatch(/Other \/ low volume/);
+    expect(src).toMatch(/Occasional senders/);
+    expect(src).toMatch(/1–2 emails/);
     expect(src).toMatch(/runTriageBatch/);
-    expect(src).toMatch(/Load next/);
+    expect(src).toMatch(/Load more/);
+    expect(src).toMatch(/On board/);
+    expect(src).toMatch(/loaded/);
     expect(src).toMatch(/data-group-delete/);
     expect(src).toMatch(/data-subtype-delete/);
     expect(src).toMatch(/data-mail-check/);
@@ -625,6 +652,8 @@ describe("frontend by-sender helpers", () => {
     expect(html).toMatch(/>Keep \/ Delete</);
     expect(html).toMatch(/id="board-sender"/);
     expect(html).toMatch(/id="btn-load-next-batch"/);
+    expect(html).toMatch(/Load more/);
+    expect(html).toMatch(/Occasional senders/);
     expect(html).toMatch(/id="sender-selection-bar"/);
     expect(html).toMatch(/id="btn-sender-delete-selected"/);
     expect(html).toMatch(/id="board-two"/);
@@ -638,7 +667,10 @@ describe("frontend by-sender helpers", () => {
     expect(css).toMatch(/\.sender-group-low/);
     expect(css).toMatch(/\.sender-mail-preview/);
     expect(css).toMatch(/\.sender-selection-bar/);
+    expect(css).toMatch(/\.sender-load-more/);
     expect(css).toMatch(/\.gmail-tab-bar\.multi-select/);
+    expect(css).toMatch(/@media \(max-width:\s*720px\)/);
+    expect(css).toMatch(/sender-group-head/);
   });
 
   it("fixture provider exposes Amazon listUnsubscribeUrl on promo", async () => {

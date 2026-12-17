@@ -47,7 +47,7 @@ sudo docker compose up -d --build
 
 2. Keep `ALLOW_WRITE_ACTIONS=false` and triage **Primary** (default), last **14** days.  
    Each Gmail tab board has two columns: **Keep / Review** and **Suggested delete**.
-   Toggle **Sender Search** for cleanup: multi-select Gmail tabs (**Primary**, **Social**, **Promotions**; **Updates** optional), then Triage to fetch only those (X-GM-RAW per tab) into accumulated sender groups. Brand-level masters (e.g. Google, not Google Business Profile) with nested subtypes, per-email checkboxes, expand/preview (from + snippet + why), subtype or selected delete/keep. Unsubscribe is link-first; Delete is Trash-only with confirm. Default batch Limit is 200 (raise to 500); use **Load next 200** to accumulate more into the same groups.
+   Toggle **Sender Search** for cleanup: multi-select Gmail tabs (**Primary**, **Social**, **Promotions**; **Updates** optional), then Triage to fetch only those (X-GM-RAW per tab) into accumulated sender groups. Brand-level masters (e.g. Google, not Google Business Profile) with nested subtypes, per-email checkboxes, expand/preview (from + snippet + why), subtype or selected delete/keep. Unsubscribe is link-first; Delete is Trash-only with confirm. Default batch Limit is 200 (raise to 500); use **Load more** to merge the next batch into the same brand/sender groups (status shows on board X · loaded Y). **Occasional senders** is the bottom group for 1–2 email senders that aren’t clear cleanup.
 
 3. Bonus cleanup (Keep / Delete mode): switch scope to **Promotions**, **Social**, or **Updates**, or use **All tabs**  
    (limited per tab). Use the Gmail tab bar to review each bucket.

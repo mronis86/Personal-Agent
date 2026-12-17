@@ -90,7 +90,7 @@ export type ListInboxInput = {
   limit?: number;
   /**
    * Skip this many newest messages before taking `limit` (multi-batch
-   * "Load next N" for large unread piles). Newest-first paging.
+   * "Load more" for large unread piles). Newest-first paging.
    */
   offset?: number;
   query?: string;

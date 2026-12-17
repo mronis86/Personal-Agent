@@ -945,6 +945,9 @@ const MARKETING_LABELS = new Set([
 ]);
 const EXAMPLE_ROOTS = new Set(["example.com", "example.org", "example.net"]);
 const LOW_VOLUME_BUCKET_KEY = "__other_low_volume__";
+const LOW_VOLUME_BUCKET_LABEL = "Occasional senders";
+const LOW_VOLUME_BUCKET_HINT =
+  "Senders with only 1–2 emails that aren’t clear cleanup targets";
 const BRAND_LABELS = {
   google: "Google",
   amazon: "Amazon",
@@ -1126,7 +1129,7 @@ function scoreCleanupClient(g) {
   score += (g.deleteCount || 0) * 22;
   if (g.bulkFrom) score += 15;
   if (
-    count === 1 &&
+    count <= 2 &&
     !g.hasListUnsubscribe &&
     promoCount === 0 &&
     !(g.deleteCount > 0)
@@ -1224,7 +1227,7 @@ function rollupCardsBySender(cards) {
   const featured = [];
   const low = [];
   for (const r of rollups) {
-    if (r.cards.length === 1 && r.cleanupScore < 20) low.push(r);
+    if (r.cards.length <= 2 && r.cleanupScore < 20) low.push(r);
     else featured.push(r);
   }
   featured.sort((a, b) => {
@@ -1248,7 +1251,7 @@ function rollupCardsBySender(cards) {
   }
   featured.push({
     key: LOW_VOLUME_BUCKET_KEY,
-    displayName: "Other / low volume",
+    displayName: LOW_VOLUME_BUCKET_LABEL,
     domain: "",
     cards: bucketCards,
     hasListUnsubscribe: low.some((r) => r.hasListUnsubscribe),
@@ -1257,6 +1260,7 @@ function rollupCardsBySender(cards) {
     deleteCount: low.reduce((n, r) => n + (r.deleteCount || 0), 0),
     cleanupScore: -1000,
     isLowVolumeBucket: true,
+    hint: LOW_VOLUME_BUCKET_HINT,
     subtypes: [
       {
         subtype: "Other",
@@ -1316,19 +1320,41 @@ function setBoardView(view) {
 
 function syncLoadNextButton() {
   const lim = currentFetchLimitLabel();
+  const busy = isBoardBusy();
+  const boardN = allCards.length;
+  const loadedN = Math.max(fetchOffset, boardN);
   if (btnLoadNextBatch) {
     btnLoadNextBatch.hidden = boardView !== "sender";
-    btnLoadNextBatch.disabled = !triageHasMore || isBoardBusy();
-    btnLoadNextBatch.textContent = `Load next ${lim}`;
+    const canLoad = triageHasMore && !busy && boardN > 0;
+    btnLoadNextBatch.disabled = !canLoad;
+    btnLoadNextBatch.setAttribute("aria-busy", busy ? "true" : "false");
+    btnLoadNextBatch.classList.toggle("is-busy", busy && boardView === "sender");
+    btnLoadNextBatch.title = busy
+      ? "Loading… wait until the current fetch finishes"
+      : triageHasMore
+        ? `Fetch the next ${lim} headers and merge into the same brand/sender groups`
+        : boardN
+          ? "No more messages in this lookback window — raise Fetch Limit or widen Days"
+          : "Run Triage first, then Load more to accumulate the next batch";
+    btnLoadNextBatch.textContent = busy
+      ? "Loading…"
+      : triageHasMore
+        ? `Load more · next ${lim}`
+        : "Load more";
   }
   if (senderBatchStatus) {
     senderBatchStatus.hidden = boardView !== "sender";
-    const boardN = allCards.length;
-    senderBatchStatus.textContent = boardN
-      ? `On board: ${boardN} · next offset ${fetchOffset}${
-          triageHasMore ? "" : " · end of batch window"
-        }`
-      : `Batch size ${lim} (raise Limit up to 500). Load next after Triage.`;
+    if (busy && boardView === "sender") {
+      senderBatchStatus.textContent = `Loading into the same sender groups… · on board ${boardN} · loaded ${loadedN}`;
+    } else if (boardN) {
+      senderBatchStatus.textContent = `On board ${boardN} · loaded ${loadedN}${
+        triageHasMore
+          ? ` · more available (next ${lim})`
+          : " · end of lookback window"
+      }`;
+    } else {
+      senderBatchStatus.textContent = `Batch size ${lim} (raise Fetch up to 500). Triage, then Load more to merge the next batch into the same groups.`;
+    }
   }
 }
 
@@ -1458,7 +1484,9 @@ function createSenderGroupElement(group) {
       : "";
 
   const subtypeBits = group.isLowVolumeBucket
-    ? `<span class="badge-subtype">singletons</span>`
+    ? `<span class="badge-subtype" title="${escapeHtml(
+        group.hint || LOW_VOLUME_BUCKET_HINT,
+      )}">1–2 emails each</span>`
     : group.subtypes
         .map(
           (s) =>
@@ -1528,7 +1556,9 @@ function createSenderGroupElement(group) {
           expanded ? "▾" : "▸"
         }</span>
         <span class="sender-group-title" title="${escapeHtml(
-          group.displayName,
+          group.isLowVolumeBucket
+            ? group.hint || LOW_VOLUME_BUCKET_HINT
+            : group.displayName,
         )}">${escapeHtml(group.displayName)}</span>
         <span class="sender-group-meta">
           <span class="badge-count">${n} email${n === 1 ? "" : "s"}</span>
@@ -2411,7 +2441,7 @@ async function runTriageBatch({ accumulate }) {
   append(
     "system",
     accumulate
-      ? `Loading next ${scope.limit} (offset ${offset}${
+      ? `Loading more · next ${scope.limit} into the same sender groups (offset ${offset}${
           senderTabs?.length ? `, ${tabLabel}` : ""
         })…`
       : senderTabs?.length
@@ -2428,6 +2458,7 @@ async function runTriageBatch({ accumulate }) {
       applyBoardFromResult(result);
       const n = Array.isArray(result.cards) ? result.cards.length : 0;
       const batch = result.batchFetched ?? n;
+      const loaded = result.nextOffset ?? fetchOffset;
       const counts = result.tabCounts
         ? Object.entries(result.tabCounts)
             .map(([k, v]) => `${k}:${v}`)
@@ -2435,11 +2466,11 @@ async function runTriageBatch({ accumulate }) {
         : "";
       append(
         "agent",
-        `${result.headline || "Triage complete"}\nFetched ${batch} of batch ${
-          scope.limit
-        } · ${n} on board${result.hasMore ? " · more available" : ""}${
-          counts ? ` (${counts})` : ""
-        }.`,
+        `${result.headline || "Triage complete"}\n${
+          accumulate ? "Merged into same brand/sender groups · " : ""
+        }Fetched ${batch} of batch ${scope.limit} · on board ${n} · loaded ${loaded}${
+          result.hasMore ? " · more available" : ""
+        }${counts ? ` (${counts})` : ""}.`,
       );
     },
   });
