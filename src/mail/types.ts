@@ -98,10 +98,15 @@ export type ListInboxInput = {
   /**
    * Exclusive UID cursor for live IMAP "Load more": return the newest `limit`
    * matches with UID strictly less than this value (older than the prior page).
+   * When set (or offset > 0), live IMAP does not re-apply lookbackDays — Days
+   * only windows the opening page; append pages walk older mail by UID.
    */
   beforeUid?: number;
   query?: string;
-  /** Override config lookback (days). */
+  /**
+   * Override config lookback (days). Applied on the first batch only; ignored
+   * for append pages (beforeUid / offset > 0).
+   */
   lookbackDays?: number;
   /** Which Gmail tab(s) to fetch. Default: primary. */
   scope?: MailScope;

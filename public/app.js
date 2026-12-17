@@ -1341,12 +1341,19 @@ function setBoardView(view) {
   renderBoard(allCards);
 }
 
+function inboxUnreadEstimateLabel() {
+  const n = lastConn?.inboxCount;
+  if (typeof n === "number" && n > 0) return ` · inbox ≈${n}`;
+  return "";
+}
+
 function syncLoadNextButton() {
   const lim = currentFetchLimitLabel();
   const busy = isBoardBusy();
   const boardN = allCards.length;
   const loadedN = Math.max(fetchOffset, boardN);
   const inSender = boardView === "sender";
+  const unreadBit = inboxUnreadEstimateLabel();
   // Do not require boardN > 0 — after bulk delete the board can be empty while
   // more mail still exists at the next offset.
   const canLoad = triageHasMore && !busy;
@@ -1355,9 +1362,9 @@ function syncLoadNextButton() {
   const title = busy
     ? "Loading… wait until the current fetch finishes"
     : triageHasMore
-      ? `Fetch the next ${lim} headers and merge into the same brand/sender groups`
+      ? `Fetch the next ${lim} headers and merge into the same brand/sender groups (walks older mail past the opening Days window)`
       : exhausted
-        ? "No more messages in the selected tabs for this Days window — widen Days, then Triage again"
+        ? "No more matching messages in the selected tabs — mailbox walk is empty"
         : "Run Triage first, then Load more to accumulate the next batch";
   const label = busy
     ? "Loading…"
@@ -1366,17 +1373,15 @@ function syncLoadNextButton() {
       : exhausted
         ? "No more in selected tabs"
         : "Load more";
-  let statusText = `Batch size ${lim} (raise Fetch up to 500). Triage, then Load more to merge the next batch into the same groups.`;
+  let statusText = `Batch size ${lim} (raise Fetch up to 500). Triage opens the Days window; Load more keeps walking older mail by UID.`;
   if (busy && inSender) {
-    statusText = `Loading into the same sender groups… · on board ${boardN} · loaded ${loadedN}`;
+    statusText = `Loading next ${lim}… · Loaded ${loadedN} · on board ${boardN}${unreadBit}`;
   } else if (exhausted) {
-    statusText = `On board ${boardN} · loaded ${loadedN} · no more in selected tabs for this Days window — widen Days to include older mail`;
+    statusText = `Loaded ${loadedN} · on board ${boardN}${unreadBit} · no more matching UIDs in selected tabs`;
   } else if (boardN || fetchOffset > 0 || fetchBeforeUid) {
-    statusText = `On board ${boardN} · loaded ${loadedN}${
-      triageHasMore
-        ? ` · more available (next ${lim})`
-        : " · end of selected tabs for this Days window"
-    }`;
+    statusText = triageHasMore
+      ? `Loaded ${loadedN} · Load next ${lim} · on board ${boardN}${unreadBit}`
+      : `Loaded ${loadedN} · on board ${boardN}${unreadBit} · end of selected tabs`;
   }
   for (const btn of loadMoreButtons) {
     btn.hidden = !inSender;
@@ -2513,10 +2518,10 @@ async function runTriageBatch({ accumulate }) {
         "agent",
         `${result.headline || "Triage complete"}\n${
           accumulate ? "Merged into same brand/sender groups · " : ""
-        }Fetched ${batch} of batch ${scope.limit} · on board ${n} · loaded ${loaded}${
+        }Fetched ${batch} of batch ${scope.limit} · on board ${n} · Loaded ${loaded}${
           result.hasMore
-            ? " · more available — use Load more · next N"
-            : " · no more in selected tabs for this Days window (widen Days for older mail)"
+            ? ` · Load next ${scope.limit}`
+            : " · no more matching UIDs in selected tabs"
         }${counts ? ` (${counts})` : ""}.`,
       );
     },
@@ -2530,7 +2535,7 @@ triageBtn.addEventListener("click", async () => {
 async function onLoadMoreClick() {
   if (!triageHasMore) {
     showToast(
-      "No more messages in the selected tabs for this Days window — widen Days, then Triage again.",
+      "No more matching messages in the selected tabs — mailbox walk is empty.",
       "warn",
     );
     return;

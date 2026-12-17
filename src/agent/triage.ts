@@ -607,14 +607,18 @@ export function createTriageTools(
 
     emit(onStage, {
       label: multiExplicit
-        ? `Scanning ${tabs.join(" + ")} (${lookbackDays}d, ≤${fetchLimit}/tab)…`
+        ? fetchBeforeUid != null || fetchOffset > 0
+          ? `Loading more ${tabs.join(" + ")} (≤${fetchLimit}/tab, UID walk)…`
+          : `Scanning ${tabs.join(" + ")} (${lookbackDays}d opening window, ≤${fetchLimit}/tab)…`
         : scope === "all"
-          ? `Scanning Gmail tabs (${lookbackDays}d, ≤${config.MAIL_PER_TAB_LIMIT}/tab)…`
+          ? fetchBeforeUid != null || fetchOffset > 0
+            ? `Loading more Gmail tabs (≤${config.MAIL_PER_TAB_LIMIT}/tab, UID walk)…`
+            : `Scanning Gmail tabs (${lookbackDays}d opening window, ≤${config.MAIL_PER_TAB_LIMIT}/tab)…`
           : fetchBeforeUid != null
-            ? `Fetching next ${fetchLimit} (before UID ${fetchBeforeUid}, ${lookbackDays}d)…`
+            ? `Fetching next ${fetchLimit} (before UID ${fetchBeforeUid})…`
             : fetchOffset > 0
-              ? `Fetching next ${fetchLimit} (offset ${fetchOffset}, ${lookbackDays}d)…`
-              : `Fetching Gmail ${scope} (${lookbackDays}d, batch ${fetchLimit})…`,
+              ? `Fetching next ${fetchLimit} (offset ${fetchOffset})…`
+              : `Fetching Gmail ${scope} (${lookbackDays}d opening window, batch ${fetchLimit})…`,
       phase: "fetch",
       current: 0,
       total: 0,

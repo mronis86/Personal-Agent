@@ -105,7 +105,11 @@ describe("Load more UI guards", () => {
     expect(js).toMatch(/triageHasMore && !busy/);
     expect(js).not.toMatch(/triageHasMore && !busy && boardN > 0/);
     expect(js).toMatch(/Load more · next/);
-    expect(js).toMatch(/no more in selected tabs/);
+    expect(js).toMatch(/Loaded \$\{loadedN\} · Load next/);
+    expect(js).toMatch(/no more matching UIDs in selected tabs|No more in selected tabs/);
+    // Must not blame the opening Days window when the UID walk is empty.
+    expect(js).not.toMatch(/no more in selected tabs for this Days window/);
+    expect(js).not.toMatch(/widen Days to include older mail/);
     expect(js).toMatch(/nextBeforeUid|fetchBeforeUid/);
     expect(js).toMatch(/board\.hasMore/);
     expect(js).toMatch(/board\.nextOffset/);
