@@ -103,10 +103,16 @@ describe("delete progress + undo batch merge", () => {
     expect(js).toMatch(/mode: "delete"/);
     expect(js).toMatch(/undoBatchId/);
     expect(js).toMatch(/board-busy/);
+    expect(js).toMatch(/function endBoardAction/);
+    // Move/Keep clear busy before board paint so buttons are not stuck disabled.
+    expect(js).toMatch(
+      /Clear busy before paint so Move\/Delete\/Keep are not left stuck disabled/,
+    );
 
     const css = readFileSync(join(process.cwd(), "public/styles.css"), "utf8");
     expect(css).toMatch(/work-spinner/);
     expect(css).toMatch(/work-indicator\.is-delete/);
     expect(css).toMatch(/@keyframes work-spin/);
+    expect(css).toMatch(/#btn-delete-all/);
   });
 });

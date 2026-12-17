@@ -431,7 +431,10 @@ code { background: #e7e5e4; padding: 0.1rem 0.35rem; border-radius: 4px; }
 .board-busy [data-group-delete],
 .board-busy [data-subtype-delete],
 .board-busy [data-group-keep],
-.board-busy [data-subtype-keep] {
+.board-busy [data-subtype-keep],
+.board-busy #btn-delete-all,
+.board-busy #btn-sender-delete-selected,
+.board-busy #btn-sender-keep-selected {
   opacity: 0.55;
   pointer-events: none;
 }

@@ -397,9 +397,16 @@ function syncWriteUi(flags = {}) {
     : "Set ALLOW_WRITE_ACTIONS=true in .env and restart to enable undo";
   updateDeleteAllButton();
   const busy = isBoardBusy();
-  document.querySelectorAll("[data-delete-btn], [data-keep-btn]").forEach((btn) => {
-    if (btn.dataset.keepBtn != null) {
+  document.querySelectorAll(
+    "[data-delete-btn], [data-keep-btn], [data-move-delete-btn]",
+  ).forEach((btn) => {
+    if (btn.dataset.keepBtn != null || btn.dataset.moveDeleteBtn != null) {
       btn.disabled = busy;
+      if (btn.dataset.moveDeleteBtn != null) {
+        btn.title = busy
+          ? "Wait for the current action to finish"
+          : "Move to Suggested delete for training";
+      }
       return;
     }
     if (btn.dataset.deleteBtn != null) {
@@ -409,6 +416,23 @@ function syncWriteUi(flags = {}) {
         : tip;
     }
   });
+  document
+    .querySelectorAll(
+      "[data-group-delete], [data-subtype-delete], [data-group-keep], [data-subtype-keep]",
+    )
+    .forEach((btn) => {
+      const isDelete =
+        btn.dataset.groupDelete != null || btn.dataset.subtypeDelete != null;
+      btn.disabled = isDelete ? !allowWriteActions || busy : busy;
+    });
+}
+
+/** Clear in-flight flag and refresh disabled/title state without wiping the board. */
+function endBoardAction() {
+  actionInFlight = false;
+  syncWriteUi();
+  updateDeleteAllButton();
+  syncSenderSelectionBar(cardsForVisibleTabs(allCards));
 }
 
 function updateDeleteAllButton() {
@@ -1955,7 +1979,7 @@ boardEl.addEventListener("change", async (e) => {
       showToast(msg, "err");
       append("error", msg);
     } finally {
-      actionInFlight = false;
+      endBoardAction();
     }
   }
 });
@@ -2178,6 +2202,8 @@ boardEl.addEventListener("click", async (e) => {
         method: "POST",
         body: JSON.stringify(payload),
       });
+      // Clear busy before paint so Keep/Delete are not left stuck disabled.
+      actionInFlight = false;
       if (!applyServerCards(result.cards)) {
         const mid = cardEl.dataset.messageId;
         const idx = allCards.findIndex((c) => c.messageId === mid);
@@ -2199,7 +2225,7 @@ boardEl.addEventListener("click", async (e) => {
       showToast(msg, "err");
       append("error", msg);
     } finally {
-      actionInFlight = false;
+      endBoardAction();
     }
     return;
   }
@@ -2222,6 +2248,8 @@ boardEl.addEventListener("click", async (e) => {
           vote: "down",
         }),
       });
+      // Clear busy before paint so Move/Delete/Keep are not left stuck disabled.
+      actionInFlight = false;
       if (!applyServerCards(result.cards)) {
         const mid = cardEl.dataset.messageId;
         const idx = allCards.findIndex((c) => c.messageId === mid);
@@ -2244,7 +2272,7 @@ boardEl.addEventListener("click", async (e) => {
       showToast(msg, "err");
       append("error", msg);
     } finally {
-      actionInFlight = false;
+      endBoardAction();
     }
     return;
   }
@@ -2296,6 +2324,7 @@ boardEl.addEventListener("click", async (e) => {
         vote,
       }),
     });
+    actionInFlight = false;
     if (Array.isArray(result.cards)) applyServerCards(result.cards);
     const msg = `Saved feedback: ${correctedCategory} / ${correctedAction}`;
     showToast(msg, "ok");
@@ -2305,7 +2334,7 @@ boardEl.addEventListener("click", async (e) => {
     showToast(msg, "err");
     append("error", msg);
   } finally {
-    actionInFlight = false;
+    endBoardAction();
     btn.disabled = false;
   }
 });
@@ -2379,7 +2408,7 @@ undoBtn.addEventListener("click", async () => {
     append("error", msg);
     updateUndoButton(true);
   } finally {
-    actionInFlight = false;
+    endBoardAction();
   }
 });
 
@@ -2486,6 +2515,7 @@ async function keepSenderCards(cards, toastLabel) {
       if (Array.isArray(result.cards)) lastCards = result.cards;
       selectedMessageIds.delete(card.messageId);
     }
+    actionInFlight = false;
     if (lastCards) applyServerCards(lastCards);
     else
       await keepCardsLocally(
@@ -2496,7 +2526,8 @@ async function keepSenderCards(cards, toastLabel) {
   } catch (err) {
     showToast(String(err.message || err), "err");
   } finally {
-    actionInFlight = false;
+    endBoardAction();
+    if (boardView === "sender") renderBoard(allCards);
   }
 }
 
@@ -2686,11 +2717,12 @@ boardSender?.addEventListener("click", async (e) => {
           "ok",
         );
       }
+      actionInFlight = false;
       renderBoard(allCards);
     } catch (err) {
       showToast(String(err.message || err), "err");
     } finally {
-      actionInFlight = false;
+      endBoardAction();
     }
   }
 });
