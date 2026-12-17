@@ -631,7 +631,7 @@ export function createTriageTools(
             ? `Fetching next ${fetchLimit} (before UID ${fetchBeforeUid})…`
             : fetchOffset > 0
               ? `Fetching next ${fetchLimit} (offset ${fetchOffset})…`
-              : `Fetching Gmail ${scope} (${lookbackLabel}, page ${fetchLimit})…`,
+              : `Fetching Gmail ${scope} (${lookbackLabel}, ${fetchLimit} emails)…`,
       phase: "fetch",
       current: 0,
       total: 0,

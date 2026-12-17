@@ -429,7 +429,7 @@ function formatStatusLine(s, fetchedOverride) {
 
 /**
  * Days: empty / 0 / invalid → null (all-time, no day clamp).
- * Positive → first-window filter for the opening Triage page only.
+ * Positive → first-window filter for the opening Triage batch only.
  */
 function readLookbackDays() {
   const raw = String(mailLookbackEl?.value ?? "").trim();
@@ -733,7 +733,7 @@ loginForm.addEventListener("submit", async (e) => {
     await loadLatestDigest();
     append(
       "system",
-      "Unlocked. Triage loads one page of headers (Page size, default 200). Load next continues the UID walk. Days is an optional first-window filter (empty = all-time; Sender Search defaults to all-time). Mailbox shows ≈ unread/total for selected tabs. Deletes stay Trash-only.",
+      "Unlocked. Triage loads a batch of headers (Emails, default 200). Load next continues the UID walk. Days is an optional first-window filter (empty = all-time; Sender Search defaults to all-time). Mailbox shows ≈ unread/total for selected tabs. Deletes stay Trash-only.",
     );
     void refreshMailboxStats();
   } catch (err) {
@@ -1501,7 +1501,7 @@ function syncLoadNextButton() {
       : exhausted
         ? "No more in selected tabs"
         : "Load next";
-  let statusText = `Page size ${lim} (raise Page up to 500). Triage loads one page; Days is an optional first-window filter (empty = all-time). Load next walks older mail by UID.`;
+  let statusText = `Emails ${lim} (raise up to 500). Triage loads one batch; Days is an optional first-window filter (empty = all-time). Load next walks older mail by UID.`;
   if (busy && showBatch) {
     statusText = `Loading next ${lim}… · Loaded ${loadedN}${ofUnread} · on board ${boardN}`;
   } else if (exhausted) {
@@ -2646,16 +2646,16 @@ async function runTriageBatch({ accumulate }) {
   append(
     "system",
     accumulate
-      ? `Loading next page · ${scope.limit} (${
+      ? `Loading next ${scope.limit} emails · (${
           beforeUid
             ? `before UID ${beforeUid}`
             : `offset ${offset}`
         }${senderTabs?.length ? `, ${tabLabel}` : ""})…`
       : senderTabs?.length
-        ? `Cleanup page: ${tabLabel} (${lookbackBit}, page ${scope.limit}/tab)…`
+        ? `Cleanup: ${tabLabel} (${lookbackBit}, ${scope.limit} emails/tab)…`
         : scope.scope === "all"
-          ? `Cleanup page: all Gmail tabs (${lookbackBit}, limited per tab)…`
-          : `Cleanup page: Gmail ${scope.scope} (${lookbackBit}, page ${scope.limit})…`,
+          ? `Cleanup: all Gmail tabs (${lookbackBit}, limited per tab)…`
+          : `Cleanup: Gmail ${scope.scope} (${lookbackBit}, ${scope.limit} emails)…`,
   );
   await runAsyncTask({
     button: accumulate && btnLoadNextBatch ? btnLoadNextBatch : triageBtn,
@@ -2677,7 +2677,7 @@ async function runTriageBatch({ accumulate }) {
         "agent",
         `${result.headline || "Triage complete"}\n${
           accumulate ? "Merged into board · " : ""
-        }Page ${batch}/${scope.limit} · on board ${n} · Loaded ${loaded}${ofUnread}${
+        }Emails ${batch}/${scope.limit} · on board ${n} · Loaded ${loaded}${ofUnread}${
           result.hasMore
             ? ` · Load next ${scope.limit}`
             : " · no more matching UIDs in selected tabs"
