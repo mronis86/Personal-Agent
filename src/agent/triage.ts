@@ -1182,9 +1182,20 @@ export function createTriageTools(
     const batchFetched = listedCount;
     const hasMore = pageHasMore;
 
+    // Snapshot prior board before merge. Load more often sends offset=0 with
+    // excludeMessageIds / beforeUid, so request fetchOffset is not cumulative.
+    const priorBoard = accumulate ? getLatestBoard() : null;
+    const priorLoaded = accumulate
+      ? Math.max(
+          Number(priorBoard?.nextOffset) || 0,
+          Number(priorBoard?.fetchedCount) || 0,
+          priorBoard?.cards?.length ?? 0,
+        )
+      : 0;
+
     // Multi-batch: fold this page into the prior board so sender groups accumulate.
     if (accumulate) {
-      const prior = getLatestBoard()?.cards ?? [];
+      const prior = priorBoard?.cards ?? [];
       const byId = new Map(prior.map((c) => [c.messageId, c] as const));
       for (const c of cards) byId.set(c.messageId, c);
       cards = [...byId.values()].sort((a, b) =>
@@ -1211,7 +1222,8 @@ export function createTriageTools(
       })),
     );
     const doneStats = summarizeGroupCounts(groups);
-    const nextOffset = fetchOffset + listedCount;
+    // Cumulative "Loaded N" across Triage + Load more (not just this request's offset).
+    const nextOffset = Math.max(priorLoaded + listedCount, cards.length);
     let nextBeforeUid: number | undefined;
     for (const m of listedMessages) {
       const uidMatch = /^gmail-uid-(\d+)$/.exec(m.id);
