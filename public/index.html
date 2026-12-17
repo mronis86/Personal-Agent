@@ -39,17 +39,17 @@
               <button type="button" class="scope-btn" data-scope="updates">Updates</button>
               <button type="button" class="scope-btn" data-scope="all">All tabs</button>
             </div>
-            <label class="mini-field" title="Optional first-window filter for the opening Triage page only. Empty or 0 = all-time (no day clamp). Load more walks older mail by UID regardless. Sender Search defaults to all-time.">
+            <label class="mini-field" title="Optional first-window filter for the opening Triage batch only. Empty or 0 = all-time (no day clamp). Load more walks older mail by UID regardless. Sender Search defaults to all-time.">
               Days
               <input id="mail-lookback" type="number" min="0" max="365" value="14" placeholder="all" aria-label="Optional first-window days (empty = all-time)" />
             </label>
-            <label class="mini-field" title="Page / batch size per Triage (max 500). First Triage loads one page; Load more continues the UID walk. Not the LLM batch size.">
-              Page
-              <input id="mail-fetch-limit" type="number" min="1" max="500" value="200" aria-label="Mail page / batch size" />
+            <label class="mini-field" title="Emails per Triage batch (max 500). First Triage loads that many; Load next continues the UID walk. Not the LLM batch size.">
+              Emails
+              <input id="mail-fetch-limit" type="number" min="1" max="500" value="200" aria-label="Emails per batch" />
             </label>
             <div class="actions actions-primary">
               <button id="btn-test-gmail" type="button" class="secondary" title="IMAP read-only login check">Test Gmail</button>
-              <button id="btn-triage" type="button" title="Fetch the next page of headers and triage">Triage</button>
+              <button id="btn-triage" type="button" title="Fetch the next batch of headers and triage">Triage</button>
               <button id="btn-digest" type="button" class="secondary">Digest</button>
               <button id="btn-undo" type="button" class="secondary" disabled title="Nothing to undo">Undo</button>
               <button id="btn-chat-toggle" type="button" class="secondary" aria-expanded="false" aria-controls="chat-drawer">Chat</button>
@@ -110,7 +110,7 @@
         </div>
 
         <div id="inbox-batch-bar" class="inbox-batch-bar" aria-label="Batch cleanup progress">
-          <button type="button" id="btn-load-next-batch" class="sender-load-more" hidden disabled title="Fetch the next page and continue cleanup">
+          <button type="button" id="btn-load-next-batch" class="sender-load-more" hidden disabled title="Fetch the next batch of emails and continue cleanup">
             Load next
           </button>
           <span id="sender-batch-status" class="sender-batch-status" hidden></span>
@@ -122,7 +122,7 @@
               <div class="column-heading">
                 <h3>Keep / Review <span class="col-count" id="count-keep">0</span></h3>
               </div>
-              <p class="column-hint">Not confidently junk — vet with Why, mark important, or move to delete. Triage loads one page; Load next continues.</p>
+              <p class="column-hint">Not confidently junk — vet with Why, mark important, or move to delete. Triage loads one batch of emails; Load next continues.</p>
               <div class="column-cards" id="col-Keep"></div>
             </section>
             <section class="column column-delete" data-bucket="delete">
@@ -136,7 +136,7 @@
           </div>
           <div id="board-sender" class="sender-board" aria-label="Sender Search groups" hidden>
             <p class="column-hint">
-              Cleanup assistant: multi-select Gmail tabs, Triage one page at a time, then <strong>Load next</strong> to walk older mail into the same brand/sender groups.
+              Cleanup assistant: multi-select Gmail tabs, Triage one batch of emails at a time, then <strong>Load next</strong> to walk older mail into the same brand/sender groups.
               Brand-level masters with nested subtypes; subtype or per-email select; expand to confirm; Trash-only delete with confirm.
               Unsubscribe is link-first.
               <em>Occasional senders</em> folds 1–2 email senders that aren’t clear cleanup into one bottom group.
@@ -149,7 +149,7 @@
             </div>
             <div id="sender-group-list" class="sender-group-list"></div>
             <div id="sender-batch-bar-foot" class="sender-batch-bar sender-batch-bar-foot" hidden>
-              <button type="button" id="btn-load-next-batch-foot" class="sender-load-more" hidden disabled title="Fetch the next page and continue cleanup">
+              <button type="button" id="btn-load-next-batch-foot" class="sender-load-more" hidden disabled title="Fetch the next batch of emails and continue cleanup">
                 Load next
               </button>
               <span id="sender-batch-status-foot" class="sender-batch-status" hidden></span>

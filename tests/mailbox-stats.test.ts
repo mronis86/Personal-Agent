@@ -117,12 +117,12 @@ describe("GET /api/mail/stats (fixture)", () => {
 });
 
 describe("cleanup assistant UI copy", () => {
-  it("exposes mailbox stats, Page label, all-time Days, and Load next of ~unread", () => {
+  it("exposes mailbox stats, Emails label, all-time Days, and Load next of ~unread", () => {
     const html = readFileSync(join(process.cwd(), "public/index.html"), "utf8");
     const js = readFileSync(join(process.cwd(), "public/app.js"), "utf8");
     expect(html).toMatch(/id="mailbox-stats"/);
     expect(html).toMatch(/id="inbox-batch-bar"/);
-    expect(html).toMatch(/>\s*Page\s*</);
+    expect(html).toMatch(/>\s*Emails\s*</);
     expect(html).toMatch(/min="0"/);
     expect(html).toMatch(/placeholder="all"/);
     expect(js).toMatch(/Loaded \$\{loadedN\}\$\{ofUnread\} · Load next/);
