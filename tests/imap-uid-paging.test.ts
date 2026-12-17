@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildTabSearchGmraw,
   collectUidsForPage,
+  isAppendPage,
   pageUidsAscending,
 } from "../src/mail/gmail-imap.js";
 import { computeBatchHasMore } from "../src/agent/triage.js";
@@ -156,5 +158,77 @@ describe("collectUidsForPage (truncated SEARCH + Load more)", () => {
         multiTab: false,
       }),
     ).toBe(false);
+  });
+});
+
+describe("opening Days window vs append UID walk", () => {
+  it("isAppendPage only after offset or beforeUid", () => {
+    expect(isAppendPage({})).toBe(false);
+    expect(isAppendPage({ offset: 0 })).toBe(false);
+    expect(isAppendPage({ offset: 200 })).toBe(true);
+    expect(isAppendPage({ beforeUid: 5801 })).toBe(true);
+    expect(isAppendPage({ offset: 0, beforeUid: 1 })).toBe(false);
+  });
+
+  it("first page gmraw includes newer_than; append omits it", () => {
+    const opening = buildTabSearchGmraw({
+      tab: "Primary",
+      lookbackDays: 14,
+    });
+    expect(opening).toMatch(/^newer_than:14d /);
+    expect(opening).toContain("in:inbox");
+    expect(opening).toContain("category:primary");
+
+    const append = buildTabSearchGmraw({
+      tab: "Primary",
+      lookbackDays: null,
+    });
+    expect(append).not.toMatch(/newer_than/);
+    expect(append).toBe("in:inbox category:primary");
+
+    const withQuery = buildTabSearchGmraw({
+      tab: "Promotions",
+      lookbackDays: null,
+      query: "unsubscribe",
+    });
+    expect(withQuery).not.toMatch(/newer_than/);
+    expect(withQuery).toContain("category:promotions");
+    expect(withQuery).toContain("(unsubscribe)");
+  });
+
+  it("Load more beforeUid continues past a day-capped first SEARCH window", async () => {
+    // Simulate: opening Days window only sees UIDs 5801..6000; older unread
+    // 1..5800 exist outside that window. Append must search without the day
+    // filter so beforeUid can walk them.
+    const inLookback = ascendingUids(6000).filter((u) => u >= 5801);
+    const allInbox = ascendingUids(6000);
+
+    const opening = await collectUidsForPage({
+      limit: 200,
+      searchRound: truncatedSearch(inLookback, 250),
+    });
+    expect(opening.uids).toHaveLength(200);
+    expect(opening.pageFull).toBe(true);
+    const priorMin = Math.min(...opening.uids);
+
+    // Bug shape: re-apply lookback on append → only UIDs still in the day
+    // window below priorMin → empty → false exhaustion.
+    const dayCappedAppend = await collectUidsForPage({
+      limit: 200,
+      beforeUid: priorMin,
+      searchRound: truncatedSearch(inLookback, 250),
+    });
+    expect(dayCappedAppend.uids).toHaveLength(0);
+    expect(dayCappedAppend.pageFull).toBe(false);
+
+    // Fix: append search has no day filter (full inbox UID set).
+    const append = await collectUidsForPage({
+      limit: 200,
+      beforeUid: priorMin,
+      searchRound: truncatedSearch(allInbox, 250),
+    });
+    expect(append.uids).toHaveLength(200);
+    expect(append.pageFull).toBe(true);
+    expect(Math.max(...append.uids)).toBeLessThan(priorMin);
   });
 });

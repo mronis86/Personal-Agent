@@ -70,6 +70,39 @@ function lookbackSince(days: number): Date {
   return d;
 }
 
+/**
+ * Days lookback applies to the *first* batch window only. Load more / append
+ * pages walk older mail with a UID ceiling and must not re-clamp to Days.
+ */
+export function isAppendPage(input: {
+  offset?: number;
+  beforeUid?: number;
+}): boolean {
+  const offset = Math.max(0, Number(input.offset) || 0);
+  const beforeUid =
+    input.beforeUid != null && Number(input.beforeUid) > 1
+      ? Math.floor(Number(input.beforeUid))
+      : undefined;
+  return offset > 0 || beforeUid != null;
+}
+
+/** Build Gmail X-GM-RAW query for a tab; omit newer_than when lookback is null. */
+export function buildTabSearchGmraw(opts: {
+  tab: GmailTab;
+  /** When null/undefined/≤0, no date window (Load more past first page). */
+  lookbackDays?: number | null;
+  query?: string;
+}): string {
+  const parts: string[] = [];
+  const days = opts.lookbackDays;
+  if (days != null && Number(days) > 0) {
+    parts.push(`newer_than:${Math.floor(Number(days))}d`);
+  }
+  parts.push("in:inbox", tabToGmrawCategory(opts.tab));
+  if (opts.query?.trim()) parts.push(`(${opts.query.trim()})`);
+  return parts.join(" ");
+}
+
 function classifyImapError(err: unknown): {
   error: string;
   errorCode: NonNullable<GmailConnectionTestResult["errorCode"]>;
@@ -365,18 +398,17 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
   async function searchMatchingUids(
     client: ImapFlow,
     tab: GmailTab,
-    lookbackDays: number,
+    /** null = no date window (append / Load more past the opening Days batch). */
+    lookbackDays: number | null,
     query: string | undefined,
     uidCeiling: number | undefined,
   ): Promise<number[]> {
-    const since = lookbackSince(lookbackDays);
-    const parts = [
-      `newer_than:${lookbackDays}d`,
-      "in:inbox",
-      tabToGmrawCategory(tab),
-    ];
-    if (query?.trim()) parts.push(`(${query.trim()})`);
-    const gmraw = parts.join(" ");
+    const applyLookback = lookbackDays != null && lookbackDays > 0;
+    const gmraw = buildTabSearchGmraw({
+      tab,
+      lookbackDays: applyLookback ? lookbackDays : null,
+      query,
+    });
     try {
       const criteria: Record<string, unknown> = { gmraw };
       if (uidCeiling != null && uidCeiling >= 1) {
@@ -385,11 +417,17 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
       const found = await client.search(criteria, { uid: true });
       return (found || []).map(Number).sort((a, b) => a - b);
     } catch (err) {
-      log.warn("X-GM-RAW tab search failed; falling back to SINCE", {
+      log.warn("X-GM-RAW tab search failed; falling back without gmraw", {
         tab,
+        applyLookback,
         error: String(err),
       });
-      const criteria: Record<string, unknown> = { since };
+      const criteria: Record<string, unknown> = {};
+      if (applyLookback) {
+        criteria.since = lookbackSince(lookbackDays!);
+      } else if (uidCeiling == null || uidCeiling < 1) {
+        criteria.all = true;
+      }
       if (uidCeiling != null && uidCeiling >= 1) {
         criteria.uid = `1:${uidCeiling}`;
       }
@@ -401,7 +439,7 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
   async function searchTabUids(
     client: ImapFlow,
     tab: GmailTab,
-    lookbackDays: number,
+    lookbackDays: number | null,
     limit: number,
     query?: string,
     offset = 0,
@@ -557,6 +595,10 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
         input.beforeUid != null && Number(input.beforeUid) > 1
           ? Math.floor(Number(input.beforeUid))
           : undefined;
+      // Opening page: Days + limit. Append pages: UID ceiling only (no newer_than).
+      const effectiveLookback = isAppendPage({ offset, beforeUid })
+        ? null
+        : lookbackDays;
 
       return withInboxReadOnly(async (client) => {
         const uidTab = new Map<number, GmailTab>();
@@ -564,7 +606,7 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
           const uids = await searchTabUids(
             client,
             tab,
-            lookbackDays,
+            effectiveLookback,
             perTabLimit,
             input.query,
             offset,

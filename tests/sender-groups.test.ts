@@ -626,8 +626,8 @@ describe("frontend by-sender helpers", () => {
     expect(src).toMatch(/1–2 emails/);
     expect(src).toMatch(/runTriageBatch/);
     expect(src).toMatch(/Load more/);
-    expect(src).toMatch(/On board/);
-    expect(src).toMatch(/loaded/);
+    expect(src).toMatch(/Loaded \$\{loadedN\}/);
+    expect(src).toMatch(/on board/);
     expect(src).toMatch(/data-group-delete/);
     expect(src).toMatch(/data-subtype-delete/);
     expect(src).toMatch(/data-mail-check/);
