@@ -98,7 +98,12 @@ export type ListInboxInput = {
   lookbackDays?: number;
   /** Which Gmail tab(s) to fetch. Default: primary. */
   scope?: MailScope;
-  /** When scope=all, max messages per tab (defaults to limit or config). */
+  /**
+   * Explicit Gmail category tabs (X-GM-RAW per tab). When non-empty, overrides
+   * the scope→tab mapping — used by Sender Search multi-select.
+   */
+  tabs?: GmailTab[];
+  /** When scope=all or multiple tabs, max messages per tab (defaults to limit or config). */
   perTabLimit?: number;
 };
 

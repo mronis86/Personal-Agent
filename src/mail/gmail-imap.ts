@@ -1,7 +1,10 @@
 import { ImapFlow } from "imapflow";
 import type { AppConfig } from "../config.js";
 import { log } from "../logger.js";
-import { tabToGmrawCategory } from "./categories.js";
+import {
+  normalizeRequestedGmailTabs,
+  tabToGmrawCategory,
+} from "./categories.js";
 import {
   extractListUnsubscribeUrl,
   gmailTabFromLabels,
@@ -24,21 +27,25 @@ function sleep(ms: number) {
 /**
  * How many UIDs to pull per Gmail category search.
  * Single-tab (primary/…): honors fetch limit up to 500 (Sender Search default 200).
- * All-tabs: uses MAIL_PER_TAB_LIMIT (max 100).
+ * Classic All-tabs (no explicit tabs): uses MAIL_PER_TAB_LIMIT (max 100).
+ * Explicit multi-select tabs: uses fetch limit per tab (max 500).
  */
 export function resolveLivePerTabFetchLimit(opts: {
   scope: MailScope;
+  tabs?: GmailTab[];
   limit?: number;
   perTabLimit?: number;
   mailFetchLimit: number;
   mailPerTabLimit: number;
 }): number {
+  const explicitCount = opts.tabs?.length ?? 0;
+  const classicAll = opts.scope === "all" && explicitCount === 0;
   const requested =
     opts.perTabLimit ??
-    (opts.scope === "all"
+    (classicAll
       ? opts.mailPerTabLimit
       : opts.limit ?? opts.mailFetchLimit);
-  const ceiling = opts.scope === "all" ? 100 : 500;
+  const ceiling = classicAll ? 100 : 500;
   return Math.min(ceiling, Math.max(1, Number(requested) || 1));
 }
 
@@ -270,6 +277,12 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
     return [map[scope]];
   }
 
+  function resolveTabs(input: ListInboxInput): GmailTab[] {
+    const explicit = normalizeRequestedGmailTabs(input.tabs);
+    if (explicit.length) return explicit;
+    return tabsForScope(resolveScope(input));
+  }
+
   /**
    * Newest-first page of UIDs. `offset` skips that many newest before taking
    * `limit` (so offset=200, limit=200 loads the next older batch of 200).
@@ -437,13 +450,15 @@ export function createGmailImapProvider(config: AppConfig): MailboxProvider {
     async listMessages(input: ListInboxInput): Promise<MessageSummary[]> {
       const scope = resolveScope(input);
       const lookbackDays = resolveLookbackDays(input);
-      const tabs = tabsForScope(scope);
+      const tabs = resolveTabs(input);
       // Single-tab triage / Sender Search honors MAIL_FETCH_LIMIT (default 200,
       // max 500). Do NOT hard-cap at 50 — that leftover clamp made live fetches
       // look stuck at 50 even when the UI Limit field said 200.
-      // All-tabs mode still uses MAIL_PER_TAB_LIMIT (max 100) per category.
+      // Classic All-tabs still uses MAIL_PER_TAB_LIMIT (max 100) per category.
+      // Explicit multi-select tabs use the fetch limit per selected tab.
       const perTabLimit = resolveLivePerTabFetchLimit({
         scope,
+        tabs,
         limit: input.limit,
         perTabLimit: input.perTabLimit,
         mailFetchLimit: config.MAIL_FETCH_LIMIT,

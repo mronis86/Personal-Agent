@@ -41,6 +41,8 @@ let writeDryRun = false;
 let pendingDeleteItems = [];
 let allCards = [];
 let activeBoardTab = localStorage.getItem("boardTab") || "Primary";
+/** Sender Search multi-select (Primary / Social / Promotions; Updates optional). */
+let selectedBoardTabs = [activeBoardTab];
 let selectedScope = localStorage.getItem("mailScope") || "primary";
 let boardView = localStorage.getItem("boardView") || "columns";
 let expandedGroupKeys = new Set();
@@ -244,7 +246,7 @@ function startWorkingIndicator(targetButton, initialStage) {
       // Re-enable Sender Search delete/keep once classify/sort finishes.
       updateDeleteAllButton();
       syncSenderSelectionBar(
-        allCards.filter((c) => (c.gmailTab || "Primary") === activeBoardTab),
+        cardsForVisibleTabs(allCards),
       );
       if (boardView === "sender") renderBoard(allCards);
     },
@@ -367,9 +369,7 @@ function syncWriteUi(flags = {}) {
 }
 
 function updateDeleteAllButton() {
-  const tabCards = allCards.filter(
-    (c) => (c.gmailTab || "Primary") === activeBoardTab,
-  );
+  const tabCards = cardsForVisibleTabs(allCards);
   const deleteCards = tabCards.filter(isDeleteCard);
   const n =
     boardView === "columns"
@@ -655,6 +655,49 @@ function escapeHtml(s) {
 
 const GMAIL_BOARD_TABS = ["Primary", "Promotions", "Social", "Updates"];
 
+function loadSelectedBoardTabs(fallbackTab) {
+  try {
+    const raw = localStorage.getItem("boardTabs");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const tabs = GMAIL_BOARD_TABS.filter((t) => parsed.includes(t));
+        if (tabs.length) return tabs;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  const one = GMAIL_BOARD_TABS.includes(fallbackTab) ? fallbackTab : "Primary";
+  return [one];
+}
+
+selectedBoardTabs = loadSelectedBoardTabs(activeBoardTab);
+
+function persistSelectedBoardTabs() {
+  localStorage.setItem("boardTabs", JSON.stringify(selectedBoardTabs));
+  localStorage.setItem("boardTab", activeBoardTab);
+}
+
+function visibleBoardTabs() {
+  if (boardView === "sender") {
+    return selectedBoardTabs.length ? selectedBoardTabs : [activeBoardTab];
+  }
+  return [activeBoardTab];
+}
+
+function formatTabList(tabs) {
+  const list = tabs?.length ? tabs : ["Primary"];
+  if (list.length === 1) return list[0];
+  if (list.length === 2) return `${list[0]} + ${list[1]}`;
+  return `${list.slice(0, -1).join(", ")} + ${list[list.length - 1]}`;
+}
+
+function cardsForVisibleTabs(cards) {
+  const want = new Set(visibleBoardTabs());
+  return (cards || []).filter((c) => want.has(c.gmailTab || "Primary"));
+}
+
 function categoryLabel(k) {
   if (k === "Personal") return "Personal";
   if (k === "Delete") return "Junk";
@@ -806,9 +849,19 @@ function updateTabCounts(cards) {
     const el = document.querySelector(`[data-count-for="${tab}"]`);
     if (el) el.textContent = String(counts[tab] || 0);
   }
+  const activeSet = new Set(visibleBoardTabs());
   for (const btn of gmailTabBar.querySelectorAll(".gmail-tab")) {
-    btn.classList.toggle("active", btn.dataset.boardTab === activeBoardTab);
+    const on = activeSet.has(btn.dataset.boardTab);
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
   }
+  gmailTabBar.classList.toggle("multi-select", boardView === "sender");
+  gmailTabBar.setAttribute(
+    "aria-label",
+    boardView === "sender"
+      ? "Gmail tabs — multi-select for Sender Search"
+      : "Gmail buckets",
+  );
 }
 
 // Mirrors src/mail/sender-groups.ts heuristics (keep in sync for fixture demos).
@@ -1248,7 +1301,7 @@ function syncBoardViewUi() {
     viewSenderBtn.setAttribute("aria-pressed", isSender ? "true" : "false");
   }
   if (boardViewTabHint) {
-    boardViewTabHint.textContent = `for ${activeBoardTab}`;
+    boardViewTabHint.textContent = `for ${formatTabList(visibleBoardTabs())}`;
   }
 }
 
@@ -1527,20 +1580,21 @@ function renderSenderBoard(tabCards) {
   senderGroupList.textContent = "";
   const fetchLim = currentFetchLimitLabel();
   const featured = groups.filter((g) => !g.isLowVolumeBucket).length;
+  const tabLabel = formatTabList(visibleBoardTabs());
   if (senderGroupSummary) {
     senderGroupSummary.hidden = false;
     senderGroupSummary.textContent = groups.length
       ? `${featured} cleanup brand${featured === 1 ? "" : "s"} · ${
           tabCards.length
-        } email${tabCards.length === 1 ? "" : "s"} in ${activeBoardTab} · batch ${fetchLim}`
-      : `No emails in ${activeBoardTab} · batch ${fetchLim}`;
+        } email${tabCards.length === 1 ? "" : "s"} in ${tabLabel} · batch ${fetchLim}`
+      : `No emails in ${tabLabel} · batch ${fetchLim}`;
   }
   syncLoadNextButton();
   syncSenderSelectionBar(tabCards);
   if (!groups.length) {
     const empty = document.createElement("div");
     empty.className = "empty-column";
-    empty.textContent = `No emails in this tab — Triage with Limit ${fetchLim} (headers only for Sender Search)`;
+    empty.textContent = `No emails in ${tabLabel} — Triage with Limit ${fetchLim} (headers only for Sender Search)`;
     senderGroupList.appendChild(empty);
     return;
   }
@@ -1554,9 +1608,7 @@ function renderBoard(cards) {
   updateTabCounts(allCards);
   syncBoardViewUi();
 
-  const tabCards = allCards.filter(
-    (c) => (c.gmailTab || "Primary") === activeBoardTab,
-  );
+  const tabCards = cardsForVisibleTabs(allCards);
 
   if (boardView === "sender") {
     renderSenderBoard(tabCards);
@@ -1689,7 +1741,7 @@ async function runDeletes(items) {
   actionInFlight = true;
   deleteAllBtn.disabled = true;
   syncSenderSelectionBar(
-    allCards.filter((c) => (c.gmailTab || "Primary") === activeBoardTab),
+    cardsForVisibleTabs(allCards),
   );
   try {
     const result = await api("/api/mail/delete", {
@@ -1741,7 +1793,7 @@ async function runDeletes(items) {
     actionInFlight = false;
     updateDeleteAllButton();
     syncSenderSelectionBar(
-      allCards.filter((c) => (c.gmailTab || "Primary") === activeBoardTab),
+      cardsForVisibleTabs(allCards),
     );
   }
 }
@@ -1900,10 +1952,7 @@ deleteAllBtn.addEventListener("click", () => {
           .map(cardPayload)
           .filter((it) => isMailMessageId(it.messageId))
       : cardsToDeleteItems(
-          allCards.filter(
-            (c) =>
-              (c.gmailTab || "Primary") === activeBoardTab && isDeleteCard(c),
-          ),
+          cardsForVisibleTabs(allCards).filter((c) => isDeleteCard(c)),
         );
   if (!items.length) return;
   openDeleteConfirm(items);
@@ -1964,8 +2013,24 @@ mailScopeSeg.addEventListener("click", (e) => {
 gmailTabBar.addEventListener("click", (e) => {
   const btn = e.target.closest?.(".gmail-tab");
   if (!btn?.dataset?.boardTab) return;
-  activeBoardTab = btn.dataset.boardTab;
-  localStorage.setItem("boardTab", activeBoardTab);
+  const tab = btn.dataset.boardTab;
+  if (boardView === "sender") {
+    const on = selectedBoardTabs.includes(tab);
+    if (on) {
+      if (selectedBoardTabs.length <= 1) return; // keep at least one
+      selectedBoardTabs = selectedBoardTabs.filter((t) => t !== tab);
+    } else {
+      selectedBoardTabs = GMAIL_BOARD_TABS.filter(
+        (t) => selectedBoardTabs.includes(t) || t === tab,
+      );
+    }
+    activeBoardTab = tab;
+    persistSelectedBoardTabs();
+  } else {
+    activeBoardTab = tab;
+    selectedBoardTabs = [tab];
+    persistSelectedBoardTabs();
+  }
   renderBoard(allCards);
 });
 
@@ -2079,9 +2144,7 @@ boardSender?.addEventListener("change", (e) => {
   const groupEl = target.closest?.(".sender-group");
   if (!groupEl) return;
   const groupKey = groupEl.dataset.groupKey;
-  const tabCards = allCards.filter(
-    (c) => (c.gmailTab || "Primary") === activeBoardTab,
-  );
+  const tabCards = cardsForVisibleTabs(allCards);
   const group = rollupCardsBySender(tabCards).find((g) => g.key === groupKey);
   if (!group) return;
 
@@ -2141,9 +2204,7 @@ boardSender?.addEventListener("click", async (e) => {
   const groupEl = e.target.closest?.(".sender-group");
   if (!groupEl) return;
   const groupKey = groupEl.dataset.groupKey;
-  const tabCards = allCards.filter(
-    (c) => (c.gmailTab || "Primary") === activeBoardTab,
-  );
+  const tabCards = cardsForVisibleTabs(allCards);
   const groups = rollupCardsBySender(tabCards);
   const group = groups.find((g) => g.key === groupKey);
   if (!group) return;
@@ -2245,9 +2306,7 @@ document
   .getElementById("btn-sender-delete-selected")
   ?.addEventListener("click", () => {
     if (!guardSenderDelete()) return;
-    const tabCards = allCards.filter(
-      (c) => (c.gmailTab || "Primary") === activeBoardTab,
-    );
+    const tabCards = cardsForVisibleTabs(allCards);
     const cards = selectedCardsInTab(tabCards);
     if (!cards.length) return;
     openDeleteConfirm(cardsToDeleteItems(cards));
@@ -2260,9 +2319,7 @@ document
       showToast("Wait for triage/sort to finish before keeping.", "warn");
       return;
     }
-    const tabCards = allCards.filter(
-      (c) => (c.gmailTab || "Primary") === activeBoardTab,
-    );
+    const tabCards = cardsForVisibleTabs(allCards);
     const cards = selectedCardsInTab(tabCards);
     if (!cards.length) return;
     await keepSenderCards(
@@ -2307,7 +2364,25 @@ testGmailBtn.addEventListener("click", async () => {
 
 async function runTriageBatch({ accumulate }) {
   const scope = readScopeOptions();
-  if (!accumulate && scope.scope !== "all") {
+  const senderTabs =
+    boardView === "sender" ? [...visibleBoardTabs()] : null;
+  if (senderTabs?.length) {
+    activeBoardTab = senderTabs[0];
+    selectedBoardTabs = senderTabs;
+    persistSelectedBoardTabs();
+    if (senderTabs.length === 1) {
+      const map = {
+        Primary: "primary",
+        Promotions: "promotions",
+        Social: "social",
+        Updates: "updates",
+        Forums: "forums",
+      };
+      scope.scope = map[senderTabs[0]] || "primary";
+    } else {
+      scope.scope = "all";
+    }
+  } else if (!accumulate && scope.scope !== "all") {
     const map = {
       primary: "Primary",
       promotions: "Promotions",
@@ -2316,7 +2391,8 @@ async function runTriageBatch({ accumulate }) {
       forums: "Forums",
     };
     activeBoardTab = map[scope.scope] || "Primary";
-    localStorage.setItem("boardTab", activeBoardTab);
+    selectedBoardTabs = [activeBoardTab];
+    persistSelectedBoardTabs();
   }
   const offset = accumulate ? fetchOffset : 0;
   if (!accumulate) {
@@ -2327,14 +2403,22 @@ async function runTriageBatch({ accumulate }) {
     ...scope,
     offset,
     accumulate: Boolean(accumulate),
+    ...(senderTabs?.length ? { tabs: senderTabs } : {}),
   };
+  const tabLabel = senderTabs?.length
+    ? formatTabList(senderTabs)
+    : scope.scope;
   append(
     "system",
     accumulate
-      ? `Loading next ${scope.limit} (offset ${offset})…`
-      : scope.scope === "all"
-        ? `Scanning all Gmail tabs (last ${scope.lookbackDays}d, limited per tab)…`
-        : `Triaging Gmail ${scope.scope} (last ${scope.lookbackDays}d, batch ${scope.limit})…`,
+      ? `Loading next ${scope.limit} (offset ${offset}${
+          senderTabs?.length ? `, ${tabLabel}` : ""
+        })…`
+      : senderTabs?.length
+        ? `Triaging ${tabLabel} (last ${scope.lookbackDays}d, batch ${scope.limit}/tab)…`
+        : scope.scope === "all"
+          ? `Scanning all Gmail tabs (last ${scope.lookbackDays}d, limited per tab)…`
+          : `Triaging Gmail ${scope.scope} (last ${scope.lookbackDays}d, batch ${scope.limit})…`,
   );
   await runAsyncTask({
     button: accumulate && btnLoadNextBatch ? btnLoadNextBatch : triageBtn,

@@ -72,16 +72,16 @@
         </div>
 
         <nav id="gmail-tab-bar" class="gmail-tab-bar" aria-label="Gmail buckets">
-          <button type="button" class="gmail-tab active" data-board-tab="Primary">
+          <button type="button" class="gmail-tab active" data-board-tab="Primary" aria-pressed="true">
             Primary <span class="tab-count" data-count-for="Primary">0</span>
           </button>
-          <button type="button" class="gmail-tab" data-board-tab="Promotions">
+          <button type="button" class="gmail-tab" data-board-tab="Promotions" aria-pressed="false">
             Promotions <span class="tab-count" data-count-for="Promotions">0</span>
           </button>
-          <button type="button" class="gmail-tab" data-board-tab="Social">
+          <button type="button" class="gmail-tab" data-board-tab="Social" aria-pressed="false">
             Social <span class="tab-count" data-count-for="Social">0</span>
           </button>
-          <button type="button" class="gmail-tab" data-board-tab="Updates">
+          <button type="button" class="gmail-tab" data-board-tab="Updates" aria-pressed="false" title="Optional fourth tab">
             Updates <span class="tab-count" data-count-for="Updates">0</span>
           </button>
         </nav>
@@ -101,7 +101,7 @@
             <span class="board-view-title">Board mode</span>
             <span id="board-view-tab-hint" class="board-view-tab-hint">for Primary</span>
           </div>
-          <div class="view-seg" role="group" aria-label="Board mode for current Gmail tab">
+          <div class="view-seg" role="group" aria-label="Board mode for selected Gmail tab(s)">
             <button type="button" class="view-btn active" data-board-view="columns" id="view-columns" aria-pressed="true">Keep / Delete</button>
             <button type="button" class="view-btn" data-board-view="sender" id="view-sender" aria-pressed="false">Sender Search</button>
           </div>
@@ -128,8 +128,8 @@
           </div>
           <div id="board-sender" class="sender-board" aria-label="Sender Search groups" hidden>
             <p class="column-hint">
-              Cleanup mode: brand-level masters (e.g. Google) with nested subtypes.
-              Select a subtype or individual emails, expand a row to confirm (from + preview + why), then delete (Trash-only, confirm) or keep.
+              Cleanup mode: multi-select Gmail tabs (Primary, Social, Promotions; Updates optional), then Triage to fetch those via X-GM-RAW and accumulate into sender groups.
+              Brand-level masters with nested subtypes; subtype or per-email select; expand to confirm; Trash-only delete with confirm.
               Unsubscribe is link-first; use Load next N for more batches.
             </p>
             <div class="sender-batch-bar">

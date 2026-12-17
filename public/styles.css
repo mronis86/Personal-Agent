@@ -254,6 +254,12 @@ code { background: #e7e5e4; padding: 0.1rem 0.35rem; border-radius: 4px; }
   color: #fff !important;
   border-color: #134e4a !important;
 }
+.gmail-tab-bar.multi-select .gmail-tab {
+  border-style: dashed !important;
+}
+.gmail-tab-bar.multi-select .gmail-tab.active {
+  border-style: solid !important;
+}
 .tab-count {
   display: inline-block;
   min-width: 1.25rem;

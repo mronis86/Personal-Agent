@@ -617,6 +617,9 @@ describe("frontend by-sender helpers", () => {
     expect(src).toMatch(/ensureSenderSearchFetchLimit/);
     expect(src).toMatch(/setConnStatus/);
     expect(src).toMatch(/source:\s*"fetch"/);
+    expect(src).toMatch(/selectedBoardTabs/);
+    expect(src).toMatch(/cardsForVisibleTabs/);
+    expect(src).toMatch(/tabs:\s*senderTabs/);
     const html = readFileSync(join(process.cwd(), "public/index.html"), "utf8");
     expect(html).toMatch(/>Sender Search</);
     expect(html).toMatch(/>Keep \/ Delete</);
@@ -626,6 +629,7 @@ describe("frontend by-sender helpers", () => {
     expect(html).toMatch(/id="btn-sender-delete-selected"/);
     expect(html).toMatch(/id="board-two"/);
     expect(html).toMatch(/id="delete-confirm"/);
+    expect(html).toMatch(/multi-select Gmail tabs/);
     expect(html).not.toMatch(/>By sender</);
     const css = readFileSync(join(process.cwd(), "public/styles.css"), "utf8");
     expect(css).toMatch(/\.kanban(?:-two)?\[hidden\]/);
@@ -634,6 +638,7 @@ describe("frontend by-sender helpers", () => {
     expect(css).toMatch(/\.sender-group-low/);
     expect(css).toMatch(/\.sender-mail-preview/);
     expect(css).toMatch(/\.sender-selection-bar/);
+    expect(css).toMatch(/\.gmail-tab-bar\.multi-select/);
   });
 
   it("fixture provider exposes Amazon listUnsubscribeUrl on promo", async () => {

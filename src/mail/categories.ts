@@ -276,6 +276,37 @@ export function scopeToTab(
   }
 }
 
+const GMAIL_TAB_SET = new Set<import("./types.js").GmailTab>([
+  "Primary",
+  "Promotions",
+  "Social",
+  "Updates",
+  "Forums",
+]);
+
+/**
+ * Normalize an explicit multi-select tab list (Sender Search).
+ * Returns [] when empty/invalid so callers fall back to scope.
+ */
+export function normalizeRequestedGmailTabs(
+  tabs: unknown,
+): import("./types.js").GmailTab[] {
+  if (!Array.isArray(tabs) || tabs.length === 0) return [];
+  const wanted = new Set<import("./types.js").GmailTab>();
+  for (const raw of tabs) {
+    const t = String(raw || "").trim();
+    // User shorthand: Marketing = Promotions
+    const mapped =
+      t.toLowerCase() === "marketing"
+        ? "Promotions"
+        : (t as import("./types.js").GmailTab);
+    if (GMAIL_TAB_SET.has(mapped)) wanted.add(mapped);
+  }
+  // Stable Gmail order
+  return (["Primary", "Promotions", "Social", "Updates", "Forums"] as const)
+    .filter((t) => wanted.has(t));
+}
+
 export function tabToGmrawCategory(tab: import("./types.js").GmailTab): string {
   switch (tab) {
     case "Primary":
