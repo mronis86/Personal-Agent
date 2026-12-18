@@ -19,6 +19,7 @@ import { FIXTURES, createFixtureProvider } from "../src/mail/fixtures.js";
 import {
   classifySubtype,
   clusterBySender,
+  compareByCountDescThenName,
   extractListUnsubscribeUrl,
   parseSender,
   preferBrandDisplayName,
@@ -614,6 +615,117 @@ describe("sender rollup for collapsed Sender Search list", () => {
     expect(bucket!.count).toBe(3);
     expect(bucket!.isLowVolumeBucket).toBe(true);
   });
+
+  it("sorts brand masters and nested subtypes by email count, largest first", () => {
+    const google = (id: string, from: string, subject: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      from,
+      subject,
+      snippet: subject,
+      labels: ["INBOX"],
+      gmailTab: "Updates" as const,
+      ...extra,
+    });
+
+    const msgs = [
+      // Google: 6 total — Other 3, Promo 2, Receipts 1
+      google("g-o1", "Google <no-reply@accounts.google.com>", "Security alert"),
+      google("g-o2", "Google Photos <noreply-photos@google.com>", "New memories waiting"),
+      google("g-o3", "Google <no-reply@accounts.google.com>", "Storage almost full"),
+      google(
+        "g-p1",
+        "Google Pay <googlepay-noreply@google.com>",
+        "Flash sale ends tonight — shop now",
+        {
+          labels: ["INBOX", "CATEGORY_PROMOTIONS"],
+          hasListUnsubscribe: true,
+          gmailTab: "Promotions",
+        },
+      ),
+      google(
+        "g-p2",
+        "Google <noreply@google.com>",
+        "Last chance sale — shop now",
+        {
+          labels: ["INBOX", "CATEGORY_PROMOTIONS"],
+          hasListUnsubscribe: true,
+          gmailTab: "Promotions",
+        },
+      ),
+      google("g-r1", "Google Business Profile <noreply-gbp@google.com>", "Your receipt for order #9", {
+        snippet: "payment received",
+        labels: ["INBOX", "CATEGORY_PURCHASES"],
+      }),
+      // Amazon: 4
+      google("a1", "Amazon.com <auto-confirm@amazon.example.com>", "Your order #1"),
+      google("a2", "Amazon.com <auto-confirm@amazon.example.com>", "Your order #2"),
+      google("a3", "Amazon.com <shipment-tracking@amazon.example.com>", "Your package was delivered"),
+      google("a4", "Amazon.com <account-update@amazon.example.com>", "New sign-in to your Amazon account"),
+      // Name-tie brands with 3 emails each (featured via volume)
+      google("n1", "Netflix <noreply@netflix.example.com>", "New sign-in"),
+      google("n2", "Netflix <noreply@netflix.example.com>", "Payment received"),
+      google("n3", "Netflix <noreply@netflix.example.com>", "Your profile was updated"),
+      google("y1", "YouTube <noreply@youtube.example.com>", "New comment"),
+      google("y2", "YouTube <noreply@youtube.example.com>", "Channel update"),
+      google("y3", "YouTube <noreply@youtube.example.com>", "Weekly recap"),
+      // Microsoft: 1 featured promo (count 1 stays visible via List-Unsubscribe).
+      google("m1", "Microsoft <noreply@microsoft.example.com>", "Flash sale ends tonight — shop now", {
+        labels: ["INBOX", "CATEGORY_PROMOTIONS"],
+        hasListUnsubscribe: true,
+        gmailTab: "Promotions",
+      }),
+    ];
+
+    expect(compareByCountDescThenName(6, 4, "Google", "Amazon")).toBeLessThan(0);
+    expect(compareByCountDescThenName(3, 3, "Netflix", "YouTube")).toBeLessThan(0);
+
+    const rollups = rollupBySender(msgs, { bucketLowVolume: false });
+    expect(rollups.map((r) => r.displayName)).toEqual([
+      "Google",
+      "Amazon",
+      "Netflix",
+      "YouTube",
+      "Microsoft",
+    ]);
+    expect(rollups.map((r) => r.count)).toEqual([6, 4, 3, 3, 1]);
+
+    const googleRollup = rollups.find((r) => r.displayName === "Google")!;
+    expect(googleRollup.subtypes.map((s) => [s.subtype, s.count])).toEqual([
+      ["Other", 3],
+      ["Promo/Marketing", 2],
+      ["Receipts", 1],
+    ]);
+
+    const amazon = rollups.find((r) => r.displayName === "Amazon")!;
+    expect(amazon.subtypes.map((s) => [s.subtype, s.count])).toEqual([
+      ["Orders", 2],
+      ["Other", 1],
+      ["Shipping", 1],
+    ]);
+
+    // After a delete that drops Google from 6 → 3, Amazon (4) should lead.
+    const afterDelete = rollupBySender(
+      msgs.filter((m) => !["g-o1", "g-o2", "g-p1"].includes(m.id)),
+      { bucketLowVolume: false },
+    );
+    expect(afterDelete.map((r) => [r.displayName, r.count])).toEqual([
+      ["Amazon", 4],
+      ["Google", 3],
+      ["Netflix", 3],
+      ["YouTube", 3],
+      ["Microsoft", 1],
+    ]);
+    const googleAfter = afterDelete.find((r) => r.displayName === "Google")!;
+    expect(googleAfter.subtypes.map((s) => [s.subtype, s.count])).toEqual([
+      ["Other", 1],
+      ["Promo/Marketing", 1],
+      ["Receipts", 1],
+    ]);
+
+    const clustered = clusterBySender(msgs);
+    const counts = clustered.map((g) => g.count);
+    expect(counts).toEqual([...counts].sort((a, b) => b - a));
+  });
 });
 
 describe("frontend by-sender helpers", () => {
@@ -622,6 +734,13 @@ describe("frontend by-sender helpers", () => {
     expect(src).toMatch(/rollupCardsBySender/);
     expect(src).toMatch(/registrableDomainClient/);
     expect(src).toMatch(/scoreCleanupClient/);
+    expect(src).toMatch(/compareByCountDescThenNameClient/);
+    expect(src).toMatch(
+      /featured\.sort\(\(a, b\) =>\s*compareByCountDescThenNameClient\(\s*a\.cards\.length,\s*b\.cards\.length,/s,
+    );
+    expect(src).not.toMatch(
+      /featured\.sort\(\(a, b\) => \{\s*if \(b\.cleanupScore !== a\.cleanupScore\)/s,
+    );
     expect(src).toMatch(/Occasional senders/);
     expect(src).toMatch(/1–2 emails/);
     expect(src).toMatch(/runTriageBatch/);

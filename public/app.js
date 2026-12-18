@@ -1312,6 +1312,14 @@ function parseSenderClient(from) {
   };
 }
 
+/** Largest email count first; ties by readable name. */
+function compareByCountDescThenNameClient(aCount, bCount, aName, bName) {
+  if (bCount !== aCount) return bCount - aCount;
+  return String(aName || "")
+    .toLowerCase()
+    .localeCompare(String(bName || "").toLowerCase());
+}
+
 function scoreCleanupClient(g) {
   const promoCount =
     g.subtypes?.find?.((s) => s.subtype === "Promo/Marketing")?.cards?.length ||
@@ -1361,14 +1369,6 @@ function classifySubtypeClient(card) {
   return "Other";
 }
 
-const SUBTYPE_ORDER = [
-  "Orders",
-  "Shipping",
-  "Receipts",
-  "Promo/Marketing",
-  "Other",
-];
-
 /** Collapsed Sender Search rows: one per sender, subtypes nested on expand. */
 function rollupCardsBySender(cards) {
   const map = new Map();
@@ -1414,8 +1414,13 @@ function rollupCardsBySender(cards) {
   }
 
   const rollups = [...map.values()].map((g) => {
-    const subtypes = SUBTYPE_ORDER.filter((s) => g.subtypes.has(s)).map((s) =>
-      g.subtypes.get(s),
+    const subtypes = [...g.subtypes.values()].sort((a, b) =>
+      compareByCountDescThenNameClient(
+        a.cards.length,
+        b.cards.length,
+        a.subtype,
+        b.subtype,
+      ),
     );
     const shaped = { ...g, subtypes };
     shaped.cleanupScore = scoreCleanupClient(shaped);
@@ -1428,11 +1433,14 @@ function rollupCardsBySender(cards) {
     if (r.cards.length <= 2 && r.cleanupScore < 20) low.push(r);
     else featured.push(r);
   }
-  featured.sort((a, b) => {
-    if (b.cleanupScore !== a.cleanupScore) return b.cleanupScore - a.cleanupScore;
-    if (b.cards.length !== a.cards.length) return b.cards.length - a.cards.length;
-    return a.displayName.toLowerCase().localeCompare(b.displayName.toLowerCase());
-  });
+  featured.sort((a, b) =>
+    compareByCountDescThenNameClient(
+      a.cards.length,
+      b.cards.length,
+      a.displayName,
+      b.displayName,
+    ),
+  );
 
   if (!low.length) return featured;
 

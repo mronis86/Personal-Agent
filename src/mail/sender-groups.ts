@@ -18,10 +18,12 @@
  *    promo language, or Gmail Promotions tab with marketing cues.
  * 5. Other — everything else (account messages, support, personal, etc.).
  *
- * **Cleanup ranking** — Sender Search prioritizes bulk/promo candidates
- * (high count, List-Unsubscribe, Promo subtype, suggested-delete). Occasional
- * senders (only 1–2 emails, no clear cleanup signals) collapse under an
- * "Occasional senders" bucket at the bottom.
+ * **List order** — Brand-level Sender Search rows sort by total emails,
+ * largest first; nested subtypes under a brand use the same count order.
+ * Ties break by display name / subtype label (case-insensitive). Occasional
+ * senders (only 1–2 emails, no clear cleanup signals) still collapse under an
+ * "Occasional senders" bucket at the bottom. Cleanup score only decides that
+ * bucket; it does not rank the list.
  *
  * Grouping runs on header-level fields only (from, subject, snippet, labels,
  * hasListUnsubscribe). No LLM required.
@@ -410,8 +412,15 @@ export function classifySubtype(message: GroupableMessage): SenderSubtype {
   return "Other";
 }
 
-function groupSortKey(g: SenderGroup): string {
-  return `${g.displayName.toLowerCase()}\0${g.subtype}\0${g.domain}`;
+/** Largest email count first; ties by readable name. */
+export function compareByCountDescThenName(
+  aCount: number,
+  bCount: number,
+  aName: string,
+  bName: string,
+): number {
+  if (bCount !== aCount) return bCount - aCount;
+  return aName.toLowerCase().localeCompare(bName.toLowerCase());
 }
 
 /**
@@ -490,9 +499,16 @@ export function clusterBySender(
       }),
     )
     .sort((a, b) => {
-      const byName = groupSortKey(a).localeCompare(groupSortKey(b));
-      if (byName !== 0) return byName;
-      return b.count - a.count;
+      const byCount = compareByCountDescThenName(
+        a.count,
+        b.count,
+        a.displayName,
+        b.displayName,
+      );
+      if (byCount !== 0) return byCount;
+      const bySubtype = a.subtype.localeCompare(b.subtype);
+      if (bySubtype !== 0) return bySubtype;
+      return a.domain.localeCompare(b.domain);
     });
 }
 
@@ -522,7 +538,8 @@ export function summarizeGroupCounts(groups: SenderGroup[]): {
 
 /**
  * UI rollup: one collapsed row per sender (brand + registrable domain), with
- * subtype buckets nested underneath for expand. Ranked for cleanup focus.
+ * subtype buckets nested underneath for expand. Brand rows and nested subtypes
+ * sort by email count, largest first; ties by name.
  */
 export type SenderRollup = {
   key: string;
@@ -649,26 +666,17 @@ export function rollupBySender(
     if (subj) sub.subjects.push(subj);
   }
 
-  const subtypeOrder: SenderSubtype[] = [
-    "Orders",
-    "Shipping",
-    "Receipts",
-    "Promo/Marketing",
-    "Other",
-  ];
-
   const toRollup = (acc: Acc): SenderRollup => {
-    const subtypes = subtypeOrder
-      .filter((s) => acc.subtypes.has(s))
-      .map((s) => {
-        const sub = acc.subtypes.get(s)!;
-        return {
-          subtype: sub.subtype,
-          count: sub.messageIds.length,
-          subjects: sub.subjects,
-          messageIds: sub.messageIds,
-        };
-      });
+    const subtypes = [...acc.subtypes.values()]
+      .map((sub) => ({
+        subtype: sub.subtype,
+        count: sub.messageIds.length,
+        subjects: sub.subjects,
+        messageIds: sub.messageIds,
+      }))
+      .sort((a, b) =>
+        compareByCountDescThenName(a.count, b.count, a.subtype, b.subtype),
+      );
     const promoCount =
       subtypes.find((s) => s.subtype === "Promo/Marketing")?.count ?? 0;
     const cleanupScore = scoreCleanupCandidate({
@@ -705,11 +713,9 @@ export function rollupBySender(
     else featured.push(r);
   }
 
-  featured.sort((a, b) => {
-    if (b.cleanupScore !== a.cleanupScore) return b.cleanupScore - a.cleanupScore;
-    if (b.count !== a.count) return b.count - a.count;
-    return a.displayName.toLowerCase().localeCompare(b.displayName.toLowerCase());
-  });
+  featured.sort((a, b) =>
+    compareByCountDescThenName(a.count, b.count, a.displayName, b.displayName),
+  );
 
   if (low.length === 0) return featured;
 
