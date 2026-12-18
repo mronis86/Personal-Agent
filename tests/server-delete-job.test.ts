@@ -289,4 +289,107 @@ describe("server-side delete job", () => {
       await closeServer(server);
     }
   });
+
+  it("refuses triage while a delete job is running, and delete while triage is running", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "pa-del-overlap-"));
+    const config = loadConfig({
+      AUTH_TOKEN: "test-token-1234",
+      MAIL_MODE: "fixture",
+      DATA_DIR: dataDir,
+      DIGEST_ENABLED: "false",
+      ALLOW_WRITE_ACTIONS: "true",
+      WRITE_DRY_RUN: "true",
+      MAIL_SCOPE: "all",
+    } as NodeJS.ProcessEnv);
+    const mail = createMailServices(config);
+    const triage = createTriageTools(mail, config, createHeuristicLlm());
+    const digest = startDigestScheduler(config, triage);
+    const actions = delayActions(createMailActions(config, mail), 80);
+    const server = createAppServer({ config, mail, triage, digest, actions });
+    const port = await listen(server);
+    const cookie = cookieHeader(config.AUTH_TOKEN);
+
+    try {
+      const triageRes = await triage.triageMailbox("gmail", undefined, {
+        scope: "all",
+      });
+      const selected = triageRes.cards
+        .filter((c) => c.category === "Delete")
+        .slice(0, 3);
+      expect(selected.length).toBe(3);
+
+      const startRes = await fetch(
+        `http://127.0.0.1:${port}/api/mail/delete-async`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({
+            items: selected.map((c) => ({
+              messageId: c.messageId,
+              sender: c.from,
+              subject: c.subject,
+            })),
+          }),
+        },
+      );
+      expect(startRes.status).toBe(200);
+
+      const triageDuringDelete = await fetch(
+        `http://127.0.0.1:${port}/api/triage-async`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ scope: "all", accumulate: true }),
+        },
+      );
+      expect(triageDuringDelete.status).toBe(409);
+      const triageBody = (await triageDuringDelete.json()) as { error: string };
+      expect(triageBody.error).toMatch(/delete job is running/i);
+
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        const jobRes = await fetch(
+          `http://127.0.0.1:${port}/api/mail/delete-job`,
+          { headers: { cookie } },
+        );
+        const jobJson = (await jobRes.json()) as {
+          job: { done?: boolean } | null;
+        };
+        if (jobJson.job?.done) break;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+
+      const triageStart = await fetch(
+        `http://127.0.0.1:${port}/api/triage-async`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ scope: "all" }),
+        },
+      );
+      expect(triageStart.status).toBe(200);
+
+      const deleteDuringTriage = await fetch(
+        `http://127.0.0.1:${port}/api/mail/delete-async`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({
+            items: [
+              {
+                messageId: selected[0]!.messageId,
+                sender: selected[0]!.from,
+                subject: selected[0]!.subject,
+              },
+            ],
+          }),
+        },
+      );
+      expect(deleteDuringTriage.status).toBe(409);
+      const deleteBody = (await deleteDuringTriage.json()) as { error: string };
+      expect(deleteBody.error).toMatch(/triage\/sort/i);
+    } finally {
+      await closeServer(server);
+    }
+  });
 });

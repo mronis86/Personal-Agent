@@ -100,6 +100,9 @@ describe("delete progress + undo batch merge", () => {
     expect(js).toMatch(/\/api\/mail\/delete-async/);
     expect(js).toMatch(/\/api\/mail\/delete-job/);
     expect(js).toMatch(/resumeDeleteJobIfAny/);
+    expect(js).toMatch(/Wait until delete finishes/);
+    expect(js).toMatch(/Delete in progress/);
+    expect(js).toMatch(/Wait for the current action to finish/);
     expect(js).toMatch(/phase: "delete"/);
     expect(js).toMatch(/Deleting \$\{/);
     expect(js).toMatch(/mode: "delete"/);

@@ -279,6 +279,15 @@ export function createAppServer(opts: {
     };
   }
 
+  function hasRunningTask(exceptKind?: "delete"): boolean {
+    for (const task of tasks.values()) {
+      if (task.done) continue;
+      if (exceptKind && task.kind === exceptKind) continue;
+      return true;
+    }
+    return false;
+  }
+
   function serializeTask(taskId: string, task: TaskState) {
     return {
       taskId,
@@ -602,6 +611,13 @@ export function createAppServer(opts: {
             return;
           }
 
+          if (hasRunningTask("delete")) {
+            sendJson(res, 409, {
+              error: "Wait for triage/sort to finish before deleting.",
+            });
+            return;
+          }
+
           const taskId = randomUUID();
           const startedAt = Date.now();
           const undoBatchId =
@@ -905,6 +921,12 @@ export function createAppServer(opts: {
             accumulate?: boolean;
             excludeMessageIds?: string[];
           };
+          if (deleteJobRunning) {
+            sendJson(res, 409, {
+              error: "A delete job is running. Wait until it finishes.",
+            });
+            return;
+          }
           const result = await triage.triageMailbox(body.mailbox ?? "gmail", undefined, {
             lookbackDays: body.lookbackDays,
             scope: body.scope,
@@ -944,6 +966,13 @@ export function createAppServer(opts: {
             accumulate?: boolean;
             excludeMessageIds?: string[];
           };
+
+          if (deleteJobRunning) {
+            sendJson(res, 409, {
+              error: "A delete job is running. Wait until it finishes.",
+            });
+            return;
+          }
 
           const taskId = randomUUID();
           const startedAt = Date.now();
@@ -1007,6 +1036,12 @@ export function createAppServer(opts: {
         }
 
         if (req.method === "POST" && path === "/api/digest/run") {
+          if (deleteJobRunning) {
+            sendJson(res, 409, {
+              error: "A delete job is running. Wait until it finishes.",
+            });
+            return;
+          }
           const out = await digest.runNow();
           const board = triage.getLatestBoard();
           const cards = out.cards.length ? out.cards : board?.cards || [];
@@ -1023,6 +1058,12 @@ export function createAppServer(opts: {
         }
 
         if (req.method === "POST" && path === "/api/digest/run-async") {
+          if (deleteJobRunning) {
+            sendJson(res, 409, {
+              error: "A delete job is running. Wait until it finishes.",
+            });
+            return;
+          }
           const taskId = randomUUID();
           const startedAt = Date.now();
           tasks.set(taskId, {

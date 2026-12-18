@@ -190,6 +190,7 @@ function startWorkingIndicator(targetButton, initialStage, opts = {}) {
   else workIndicator.classList.remove("is-delete");
   // Re-render so Keep/Delete and Sender Search actions show disabled state.
   renderBoard(allCards);
+  syncLoadNextButton();
 
   workIndicator.hidden = false;
   workIndicator.removeAttribute("hidden");
@@ -297,6 +298,7 @@ function startWorkingIndicator(targetButton, initialStage, opts = {}) {
         cardsForVisibleTabs(allCards),
       );
       renderBoard(allCards);
+      syncLoadNextButton();
     },
   };
 }
@@ -885,24 +887,28 @@ async function pollDeleteTask(taskId, controller, totalHint) {
   }
 }
 
-async function watchDeleteTask(taskId, totalHint) {
+async function watchDeleteTask(taskId, totalHint, existingController) {
   actionInFlight = true;
   deleteAllBtn.disabled = true;
   rememberDeleteTask(taskId);
-  const controller = startWorkingIndicator(deleteAllBtn, "Moving to Trash", {
-    mode: "delete",
-    mainLabel: "Deleting",
-  });
-  controller.setProgress({
-    stage: "Moving to Trash",
-    progress: {
-      phase: "delete",
-      current: 0,
-      total: Math.max(0, Number(totalHint) || 0),
-      percent: 0,
-      label: "Moving to Trash",
-    },
-  });
+  const controller =
+    existingController ||
+    startWorkingIndicator(deleteAllBtn, "Moving to Trash", {
+      mode: "delete",
+      mainLabel: "Deleting",
+    });
+  if (!existingController) {
+    controller.setProgress({
+      stage: "Moving to Trash",
+      progress: {
+        phase: "delete",
+        current: 0,
+        total: Math.max(0, Number(totalHint) || 0),
+        percent: 0,
+        label: "Moving to Trash",
+      },
+    });
+  }
   syncSenderSelectionBar(cardsForVisibleTabs(allCards));
 
   try {
@@ -1815,15 +1821,20 @@ function syncLoadNextButton() {
     !moreAvailable && (boardN > 0 || fetchOffset > 0) && !busy;
   const showBatch =
     boardN > 0 || fetchOffset > 0 || fetchBeforeUid || moreAvailable;
+  const deleting = busy && workIndicator.classList.contains("is-delete");
   const title = busy
-    ? "Loading… wait until the current fetch finishes"
+    ? deleting
+      ? "Wait until delete finishes"
+      : "Loading… wait until the current fetch finishes"
     : moreAvailable
       ? `Load more · next ${lim} (newest not on board, then older UID walk)`
       : exhausted
         ? "No more matching messages in the selected tabs — mailbox walk is empty"
         : "Run Triage first, then Load more to continue the cleanup walk";
   const label = busy
-    ? "Loading…"
+    ? deleting
+      ? "Wait…"
+      : "Loading…"
     : moreAvailable
       ? `Load more · ${lim}`
       : exhausted
@@ -1831,7 +1842,9 @@ function syncLoadNextButton() {
         : "Load more";
   let statusText = `Emails ${lim} (raise up to 500). Triage loads one batch; Days is an optional first-window filter (empty = all-time). Load more fills newest not on board, then older by UID.`;
   if (busy && showBatch) {
-    statusText = `Loading next ${lim}… · Loaded ${loadedN}${ofUnread} · on board ${boardN}`;
+    statusText = deleting
+      ? `Delete in progress · on board ${boardN}`
+      : `Loading next ${lim}… · Loaded ${loadedN}${ofUnread} · on board ${boardN}`;
   } else if (exhausted) {
     statusText = `Loaded ${loadedN}${ofUnread} · on board ${boardN} · no more matching UIDs in selected tabs`;
   } else if (boardN || fetchOffset > 0 || fetchBeforeUid || moreAvailable) {
@@ -2304,6 +2317,21 @@ async function runDeletes(items) {
     return;
   }
   actionInFlight = true;
+  deleteAllBtn.disabled = true;
+  const controller = startWorkingIndicator(deleteAllBtn, "Moving to Trash", {
+    mode: "delete",
+    mainLabel: "Deleting",
+  });
+  controller.setProgress({
+    stage: "Moving to Trash",
+    progress: {
+      phase: "delete",
+      current: 0,
+      total: clean.length,
+      percent: 0,
+      label: "Moving to Trash",
+    },
+  });
   try {
     const startRes = await api("/api/mail/delete-async", {
       method: "POST",
@@ -2311,9 +2339,10 @@ async function runDeletes(items) {
     });
     const taskId = startRes.taskId;
     if (!taskId) throw new Error("Missing taskId from server.");
-    await watchDeleteTask(taskId, clean.length);
+    await watchDeleteTask(taskId, clean.length, controller);
   } catch (err) {
     actionInFlight = false;
+    controller.stop();
     const msg = String(err.message || err);
     showToast(msg, "err");
     append("error", msg);
@@ -2926,6 +2955,10 @@ testGmailBtn.addEventListener("click", async () => {
 });
 
 async function runTriageBatch({ accumulate }) {
+  if (isBoardBusy()) {
+    showToast("Wait for the current action to finish.", "warn");
+    return;
+  }
   const scope = readScopeOptions();
   const senderTabs =
     boardView === "sender" ? [...visibleBoardTabs()] : null;
@@ -3050,10 +3083,18 @@ async function runTriageBatch({ accumulate }) {
 }
 
 triageBtn.addEventListener("click", async () => {
+  if (isBoardBusy()) {
+    showToast("Wait for the current action to finish.", "warn");
+    return;
+  }
   await runTriageBatch({ accumulate: false });
 });
 
 async function onLoadMoreClick() {
+  if (isBoardBusy()) {
+    showToast("Wait for the current action to finish.", "warn");
+    return;
+  }
   const loadedN = Math.max(fetchOffset, allCards.length);
   if (!triageHasMore && !statsSuggestMoreMail(loadedN)) {
     showToast(
@@ -3076,6 +3117,10 @@ for (const btn of loadMoreButtons) {
 }
 
 digestBtn.addEventListener("click", async () => {
+  if (isBoardBusy()) {
+    showToast("Wait for the current action to finish.", "warn");
+    return;
+  }
   append("system", "Running morning digest now (read-only; refreshes the board)…");
   await runAsyncTask({
     button: digestBtn,
