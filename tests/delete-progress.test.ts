@@ -95,13 +95,17 @@ describe("delete progress + undo batch merge", () => {
     expect(undo?.items.map((i) => i.messageId)).toEqual(["msg_fixture_018"]);
   });
 
-  it("UI shows delete progress copy and chunks deletes", () => {
+  it("UI shows delete progress copy and starts a server delete job", () => {
     const js = readFileSync(join(process.cwd(), "public/app.js"), "utf8");
-    expect(js).toMatch(/DELETE_CHUNK_SIZE/);
+    expect(js).toMatch(/\/api\/mail\/delete-async/);
+    expect(js).toMatch(/\/api\/mail\/delete-job/);
+    expect(js).toMatch(/resumeDeleteJobIfAny/);
+    expect(js).toMatch(/Wait until delete finishes/);
+    expect(js).toMatch(/Delete in progress/);
+    expect(js).toMatch(/Wait for the current action to finish/);
     expect(js).toMatch(/phase: "delete"/);
     expect(js).toMatch(/Deleting \$\{/);
     expect(js).toMatch(/mode: "delete"/);
-    expect(js).toMatch(/undoBatchId/);
     expect(js).toMatch(/board-busy/);
     expect(js).toMatch(/function endBoardAction/);
     // Move/Keep clear busy before board paint so buttons are not stuck disabled.

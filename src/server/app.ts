@@ -109,6 +109,7 @@ export function createAppServer(opts: {
     cards?: unknown[];
     groupCount?: number;
     senderCount?: number;
+    removedIds?: string[];
   };
 
   type TaskState = {
@@ -116,14 +117,25 @@ export function createAppServer(opts: {
     updatedAt: number;
     stage: string;
     done: boolean;
+    kind?: "delete";
     progress?: TaskProgress;
     cards?: unknown[];
     result?: unknown;
     error?: string;
   };
 
+  type DeleteItem = {
+    messageId: string;
+    sender: string;
+    subject?: string;
+    originalCategory?: string;
+    originalAction?: string;
+  };
+
   const tasks = new Map<string, TaskState>();
   let lastConnectionTest: Record<string, unknown> | null = null;
+  let latestDeleteTaskId: string | null = null;
+  let deleteJobRunning = false;
 
   /** After a successful live IMAP fetch/triage, stop nagging "not tested". */
   function noteLiveFetchSuccess(fetchedCount: number) {
@@ -170,6 +182,9 @@ export function createAppServer(opts: {
         typeof u.senderCount === "number"
           ? u.senderCount
           : t.progress?.senderCount,
+      removedIds: Array.isArray(u.removedIds)
+        ? u.removedIds.filter((id): id is string => typeof id === "string")
+        : t.progress?.removedIds,
     };
     if (Array.isArray(u.cards)) t.cards = u.cards;
     t.updatedAt = Date.now();
@@ -186,6 +201,105 @@ export function createAppServer(opts: {
       return false;
     }
     return true;
+  }
+
+  function invalidDeleteMessageIds(items: DeleteItem[]): string[] {
+    return items
+      .filter(
+        (it) =>
+          !it.messageId ||
+          typeof it.messageId !== "string" ||
+          it.messageId.includes("|") ||
+          it.messageId === "__other_low_volume__",
+      )
+      .map((it) => it.messageId);
+  }
+
+  async function trashDeleteItems(
+    items: DeleteItem[],
+    undoBatchId?: string,
+  ): Promise<
+    | { ok: false; error: string }
+    | {
+        ok: true;
+        dryRun: boolean;
+        results: Array<{ ok: boolean; messageId: string }>;
+        undoneAvailable: boolean;
+        undoBatchId?: string;
+        cards: unknown[];
+        removedIds: string[];
+      }
+  > {
+    const result = await actions.deleteMessages(
+      items.map((it) => ({
+        messageId: it.messageId,
+        sender: it.sender,
+        subject: it.subject || "",
+      })),
+      {
+        undoBatchId:
+          typeof undoBatchId === "string" ? undoBatchId : undefined,
+      },
+    );
+    if (!result.ok) {
+      return { ok: false, error: result.error };
+    }
+
+    const okIds = (result.results || [])
+      .filter((r) => r.ok)
+      .map((r) => r.messageId);
+
+    for (const it of items) {
+      if (!okIds.includes(it.messageId)) continue;
+      await triage.recordFeedback({
+        messageId: it.messageId,
+        sender: it.sender,
+        originalCategory: (it.originalCategory as any) || "Delete",
+        originalAction: (it.originalAction as any) || "delete",
+        correctedCategory: "Delete",
+        correctedAction: "delete",
+        important: false,
+        vote: "up",
+      });
+    }
+
+    const cards =
+      okIds.length > 0
+        ? triage.removeCardsFromBoard(okIds)
+        : triage.getLatestBoard()?.cards ?? [];
+
+    return {
+      ok: true,
+      dryRun: Boolean(result.dryRun),
+      results: result.results || [],
+      undoneAvailable: Boolean(result.undoneAvailable),
+      undoBatchId: result.undoBatchId,
+      cards,
+      removedIds: okIds,
+    };
+  }
+
+  function hasRunningTask(exceptKind?: "delete"): boolean {
+    for (const task of tasks.values()) {
+      if (task.done) continue;
+      if (exceptKind && task.kind === exceptKind) continue;
+      return true;
+    }
+    return false;
+  }
+
+  function serializeTask(taskId: string, task: TaskState) {
+    return {
+      taskId,
+      stage: task.stage,
+      elapsedSeconds: getElapsedSeconds(task),
+      done: task.done,
+      kind: task.kind,
+      progress: task.progress,
+      cards: task.cards,
+      result: task.result,
+      error: task.error,
+    };
   }
 
   const server = createServer(async (req, res) => {
@@ -332,14 +446,8 @@ export function createAppServer(opts: {
             tasks.delete(taskId);
           }
           sendJson(res, 200, {
-            taskId,
-            stage: task.stage,
+            ...serializeTask(taskId, task),
             elapsedSeconds,
-            done: task.done,
-            progress: task.progress,
-            cards: task.cards,
-            result: task.result,
-            error: task.error,
           });
           return;
         }
@@ -404,16 +512,25 @@ export function createAppServer(opts: {
           return;
         }
 
+        if (req.method === "GET" && path === "/api/mail/delete-job") {
+          if (!latestDeleteTaskId) {
+            sendJson(res, 200, { job: null });
+            return;
+          }
+          const task = tasks.get(latestDeleteTaskId);
+          if (!task) {
+            latestDeleteTaskId = null;
+            sendJson(res, 200, { job: null });
+            return;
+          }
+          sendJson(res, 200, { job: serializeTask(latestDeleteTaskId, task) });
+          return;
+        }
+
         if (req.method === "POST" && path === "/api/mail/delete") {
           const raw = await readBody(req);
           const body = JSON.parse(raw || "{}") as {
-            items?: Array<{
-              messageId: string;
-              sender: string;
-              subject?: string;
-              originalCategory?: string;
-              originalAction?: string;
-            }>;
+            items?: DeleteItem[];
             /** Same id across chunked delete requests → one Undo batch. */
             undoBatchId?: string;
           };
@@ -425,69 +542,186 @@ export function createAppServer(opts: {
 
           // Sender Search group keys look like `brand|domain` or `brand|domain|Subtype`.
           // Never accept those as message UIDs — Trash moves need gmail-uid-* / fixture ids.
-          const badIds = items.filter(
-            (it) =>
-              !it.messageId ||
-              typeof it.messageId !== "string" ||
-              it.messageId.includes("|") ||
-              it.messageId === "__other_low_volume__",
-          );
+          const badIds = invalidDeleteMessageIds(items);
           if (badIds.length) {
             sendJson(res, 400, {
               error:
                 "items must use message UIDs (not sender group keys). Expand the group and delete selected emails.",
-              badIds: badIds.map((it) => it.messageId),
+              badIds,
             });
             return;
           }
 
-          const result = await actions.deleteMessages(
-            items.map((it) => ({
-              messageId: it.messageId,
-              sender: it.sender,
-              subject: it.subject || "",
-            })),
-            {
-              undoBatchId:
-                typeof body.undoBatchId === "string"
-                  ? body.undoBatchId
-                  : undefined,
-            },
+          const applied = await trashDeleteItems(
+            items,
+            typeof body.undoBatchId === "string" ? body.undoBatchId : undefined,
           );
-          if (!result.ok) {
-            sendJson(res, 403, { error: result.error });
+          if (!applied.ok) {
+            sendJson(res, 403, { error: applied.error });
             return;
           }
-
-          const okIds = (result.results || [])
-            .filter((r) => r.ok)
-            .map((r) => r.messageId);
-
-          for (const it of items) {
-            if (!okIds.includes(it.messageId)) continue;
-            await triage.recordFeedback({
-              messageId: it.messageId,
-              sender: it.sender,
-              originalCategory: (it.originalCategory as any) || "Delete",
-              originalAction: (it.originalAction as any) || "delete",
-              correctedCategory: "Delete",
-              correctedAction: "delete",
-              important: false,
-              vote: "up",
-            });
-          }
-
-          // Drop only successfully deleted cards from persisted board.
-          const cards =
-            okIds.length > 0
-              ? triage.removeCardsFromBoard(okIds)
-              : triage.getLatestBoard()?.cards ?? [];
 
           sendJson(res, 200, {
-            ...result,
-            cards,
-            removedIds: okIds,
+            ok: true,
+            dryRun: applied.dryRun,
+            results: applied.results,
+            undoneAvailable: applied.undoneAvailable,
+            undoBatchId: applied.undoBatchId,
+            cards: applied.cards,
+            removedIds: applied.removedIds,
           });
+          return;
+        }
+
+        if (req.method === "POST" && path === "/api/mail/delete-async") {
+          const raw = await readBody(req);
+          const body = JSON.parse(raw || "{}") as {
+            items?: DeleteItem[];
+            undoBatchId?: string;
+          };
+          const items = body.items || [];
+          if (!items.length) {
+            sendJson(res, 400, { error: "items required" });
+            return;
+          }
+
+          const badIds = invalidDeleteMessageIds(items);
+          if (badIds.length) {
+            sendJson(res, 400, {
+              error:
+                "items must use message UIDs (not sender group keys). Expand the group and delete selected emails.",
+              badIds,
+            });
+            return;
+          }
+
+          if (!config.ALLOW_WRITE_ACTIONS) {
+            sendJson(res, 403, {
+              error:
+                "Write actions are disabled. Set ALLOW_WRITE_ACTIONS=true in .env and restart.",
+            });
+            return;
+          }
+
+          if (deleteJobRunning) {
+            sendJson(res, 409, {
+              error: "A delete job is already running.",
+              taskId: latestDeleteTaskId,
+            });
+            return;
+          }
+
+          if (hasRunningTask("delete")) {
+            sendJson(res, 409, {
+              error: "Wait for triage/sort to finish before deleting.",
+            });
+            return;
+          }
+
+          const taskId = randomUUID();
+          const startedAt = Date.now();
+          const undoBatchId =
+            typeof body.undoBatchId === "string" && body.undoBatchId.length > 0
+              ? body.undoBatchId
+              : randomUUID();
+          const total = items.length;
+          tasks.set(taskId, {
+            startedAt,
+            updatedAt: startedAt,
+            stage: "Moving to Trash",
+            done: false,
+            kind: "delete",
+            progress: {
+              label: "Moving to Trash",
+              phase: "delete",
+              current: 0,
+              total,
+              percent: 0,
+              etaSeconds: null,
+              removedIds: [],
+            },
+          });
+          latestDeleteTaskId = taskId;
+          deleteJobRunning = true;
+
+          // Detached from the HTTP request: closing the browser does not stop Trash moves.
+          void (async () => {
+            const allResults: Array<{ ok: boolean; messageId: string }> = [];
+            const removedIds: string[] = [];
+            let dryRun = Boolean(config.WRITE_DRY_RUN);
+            let undoneAvailable = false;
+            let cards: unknown[] = triage.getLatestBoard()?.cards ?? [];
+            try {
+              for (let i = 0; i < items.length; i++) {
+                const applied = await trashDeleteItems(
+                  [items[i]!],
+                  undoBatchId,
+                );
+                if (!applied.ok) {
+                  const t = tasks.get(taskId);
+                  if (!t) return;
+                  t.done = true;
+                  t.error = applied.error;
+                  t.updatedAt = Date.now();
+                  return;
+                }
+
+                allResults.push(...applied.results);
+                for (const id of applied.removedIds) {
+                  if (!removedIds.includes(id)) removedIds.push(id);
+                }
+                if (applied.dryRun) dryRun = true;
+                if (applied.undoneAvailable) undoneAvailable = true;
+                cards = applied.cards;
+
+                const processed = i + 1;
+                const elapsed = Math.max(0.001, (Date.now() - startedAt) / 1000);
+                const rate = processed / elapsed;
+                applyProgress(taskId, {
+                  label: "Moving to Trash",
+                  phase: "delete",
+                  current: processed,
+                  total,
+                  percent: Math.round((processed / total) * 100),
+                  etaSeconds:
+                    processed < total && rate > 0
+                      ? Math.round((total - processed) / rate)
+                      : null,
+                  removedIds: [...removedIds],
+                });
+              }
+
+              const failCount = allResults.filter((r) => !r.ok).length;
+              const t = tasks.get(taskId);
+              if (!t) return;
+              t.done = true;
+              t.stage = "Moving to Trash";
+              t.cards = cards;
+              t.result = {
+                ok: true,
+                dryRun,
+                results: allResults,
+                undoneAvailable,
+                undoBatchId,
+                cards,
+                removedIds,
+                okCount: removedIds.length,
+                failCount,
+                total,
+              };
+              t.updatedAt = Date.now();
+            } catch (err) {
+              const t = tasks.get(taskId);
+              if (!t) return;
+              t.done = true;
+              t.error = String(err);
+              t.updatedAt = Date.now();
+            } finally {
+              deleteJobRunning = false;
+            }
+          })();
+
+          sendJson(res, 200, { taskId });
           return;
         }
 
@@ -687,6 +921,12 @@ export function createAppServer(opts: {
             accumulate?: boolean;
             excludeMessageIds?: string[];
           };
+          if (deleteJobRunning) {
+            sendJson(res, 409, {
+              error: "A delete job is running. Wait until it finishes.",
+            });
+            return;
+          }
           const result = await triage.triageMailbox(body.mailbox ?? "gmail", undefined, {
             lookbackDays: body.lookbackDays,
             scope: body.scope,
@@ -726,6 +966,13 @@ export function createAppServer(opts: {
             accumulate?: boolean;
             excludeMessageIds?: string[];
           };
+
+          if (deleteJobRunning) {
+            sendJson(res, 409, {
+              error: "A delete job is running. Wait until it finishes.",
+            });
+            return;
+          }
 
           const taskId = randomUUID();
           const startedAt = Date.now();
@@ -789,6 +1036,12 @@ export function createAppServer(opts: {
         }
 
         if (req.method === "POST" && path === "/api/digest/run") {
+          if (deleteJobRunning) {
+            sendJson(res, 409, {
+              error: "A delete job is running. Wait until it finishes.",
+            });
+            return;
+          }
           const out = await digest.runNow();
           const board = triage.getLatestBoard();
           const cards = out.cards.length ? out.cards : board?.cards || [];
@@ -805,6 +1058,12 @@ export function createAppServer(opts: {
         }
 
         if (req.method === "POST" && path === "/api/digest/run-async") {
+          if (deleteJobRunning) {
+            sendJson(res, 409, {
+              error: "A delete job is running. Wait until it finishes.",
+            });
+            return;
+          }
           const taskId = randomUUID();
           const startedAt = Date.now();
           tasks.set(taskId, {
