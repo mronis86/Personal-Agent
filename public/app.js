@@ -36,8 +36,8 @@ const workCount = document.getElementById("work-count");
 const chatDrawer = document.getElementById("chat-drawer");
 const chatToggleBtn = document.getElementById("btn-chat-toggle");
 const chatCloseBtn = document.getElementById("btn-chat-close");
-/** Chunk size for Trash moves so the UI can show Deleting n of N. */
-const DELETE_CHUNK_SIZE = 5;
+const DELETE_JOB_STORAGE_KEY = "paDeleteTaskId";
+const DELETE_JOB_ACK_KEY = "paDeleteAck";
 
 let lastStatus = null;
 let busyButtons = new Set();
@@ -775,6 +775,210 @@ async function loadPersistedBoard() {
   }
 }
 
+async function fetchDeleteJob() {
+  try {
+    const payload = await getJson("/api/mail/delete-job");
+    return payload?.job || null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberDeleteTask(taskId) {
+  if (!taskId) return;
+  try {
+    localStorage.setItem(DELETE_JOB_STORAGE_KEY, taskId);
+  } catch {
+    // Ignore quota / private-mode failures; the server job still runs.
+  }
+}
+
+function clearRememberedDeleteTask() {
+  try {
+    localStorage.removeItem(DELETE_JOB_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function ackDeleteTask(taskId) {
+  if (!taskId) return;
+  try {
+    sessionStorage.setItem(DELETE_JOB_ACK_KEY, taskId);
+  } catch {
+    // ignore
+  }
+}
+
+function deleteTaskAcknowledged(taskId) {
+  try {
+    return sessionStorage.getItem(DELETE_JOB_ACK_KEY) === taskId;
+  } catch {
+    return false;
+  }
+}
+
+function applyDeleteProgress(task, controller) {
+  if (controller) controller.setProgress(task);
+  const removed = Array.isArray(task?.progress?.removedIds)
+    ? task.progress.removedIds
+    : Array.isArray(task?.result?.removedIds)
+      ? task.result.removedIds
+      : [];
+  if (removed.length) {
+    applyDeleteChunkToBoard(new Set(removed), {
+      cards: task.cards || task.result?.cards,
+    });
+  } else if (Array.isArray(task?.cards)) {
+    applyServerCards(filterRemovedCards(task.cards));
+  }
+}
+
+function showDeleteResult(result) {
+  if (!result) return;
+  const total = Number(result.total ?? result.removedIds?.length ?? 0);
+  const okCount = Number(
+    result.okCount ?? result.removedIds?.length ?? 0,
+  );
+  const failCount = Number(result.failCount ?? 0);
+  const dryRun = Boolean(result.dryRun);
+  updateUndoButton(Boolean(result.undoneAvailable));
+  if (Array.isArray(result.cards)) {
+    applyDeleteChunkToBoard(new Set(result.removedIds || []), result);
+  }
+  const msg = dryRun
+    ? `Dry-run: simulated trash for ${okCount} of ${total} — Gmail unchanged.`
+    : okCount === total
+      ? `Moved ${okCount} message${okCount === 1 ? "" : "s"} to Trash (recoverable ~30 days).`
+      : `Moved ${okCount} of ${total} to Trash${failCount ? ` · ${failCount} failed` : ""}.`;
+  showToast(msg, dryRun ? "warn" : failCount ? "warn" : "ok");
+  append("system", msg);
+  if (failCount) {
+    const failMsg = `${failCount} delete${failCount === 1 ? "" : "s"} failed.`;
+    showToast(failMsg, "err");
+    append("error", failMsg);
+  }
+}
+
+async function pollDeleteTask(taskId, controller, totalHint) {
+  const pollMs = 200;
+  const total = Math.max(1, Number(totalHint) || 1);
+  const timeoutMs = Math.max(60_000, total * 15_000);
+
+  const startedAt = Date.now();
+  while (true) {
+    if (Date.now() - startedAt > timeoutMs) {
+      throw new Error(
+        "Delete is still running on the server. Reopen this page to watch progress.",
+      );
+    }
+
+    const t = await getJson(`/api/tasks/${encodeURIComponent(taskId)}`);
+    applyDeleteProgress(t, controller);
+
+    if (t.done) {
+      if (t.error) throw new Error(String(t.error));
+      return t.result;
+    }
+
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+async function watchDeleteTask(taskId, totalHint) {
+  actionInFlight = true;
+  deleteAllBtn.disabled = true;
+  rememberDeleteTask(taskId);
+  const controller = startWorkingIndicator(deleteAllBtn, "Moving to Trash", {
+    mode: "delete",
+    mainLabel: "Deleting",
+  });
+  controller.setProgress({
+    stage: "Moving to Trash",
+    progress: {
+      phase: "delete",
+      current: 0,
+      total: Math.max(0, Number(totalHint) || 0),
+      percent: 0,
+      label: "Moving to Trash",
+    },
+  });
+  syncSenderSelectionBar(cardsForVisibleTabs(allCards));
+
+  try {
+    const result = await pollDeleteTask(taskId, controller, totalHint);
+    showDeleteResult(result);
+    ackDeleteTask(taskId);
+    clearRememberedDeleteTask();
+    return result;
+  } catch (err) {
+    const msg = String(err.message || err);
+    showToast(msg, "err");
+    append("error", msg);
+    return null;
+  } finally {
+    actionInFlight = false;
+    controller.stop();
+    updateDeleteAllButton();
+    syncSenderSelectionBar(cardsForVisibleTabs(allCards));
+  }
+}
+
+async function resumeDeleteJobIfAny() {
+  const job = await fetchDeleteJob();
+  let taskId = job?.taskId || null;
+  if (!taskId) {
+    try {
+      taskId = localStorage.getItem(DELETE_JOB_STORAGE_KEY);
+    } catch {
+      taskId = null;
+    }
+  }
+  if (!taskId) return;
+
+  let snapshot = job;
+  if (!snapshot || snapshot.taskId !== taskId) {
+    try {
+      snapshot = await getJson(`/api/tasks/${encodeURIComponent(taskId)}`);
+    } catch {
+      clearRememberedDeleteTask();
+      return;
+    }
+  }
+
+  if (!snapshot.done) {
+    try {
+      await watchDeleteTask(
+        taskId,
+        snapshot.progress?.total || snapshot.result?.total || 0,
+      );
+    } catch {
+      // Toast already shown; board reload is the recovery path.
+    }
+    return;
+  }
+
+  if (snapshot.error) {
+    if (!deleteTaskAcknowledged(taskId)) {
+      showToast(String(snapshot.error), "err");
+      append("error", String(snapshot.error));
+      ackDeleteTask(taskId);
+    }
+    clearRememberedDeleteTask();
+    return;
+  }
+
+  if (snapshot.result && !deleteTaskAcknowledged(taskId)) {
+    showDeleteResult(snapshot.result);
+    ackDeleteTask(taskId);
+  } else if (Array.isArray(snapshot.result?.cards || snapshot.cards)) {
+    applyServerCards(
+      filterRemovedCards(snapshot.result?.cards || snapshot.cards),
+    );
+  }
+  clearRememberedDeleteTask();
+}
+
 loginForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   loginError.hidden = true;
@@ -796,6 +1000,7 @@ loginForm.addEventListener("submit", async (e) => {
     syncBoardViewUi();
     syncLoadNextButton();
     await loadPersistedBoard();
+    await resumeDeleteJobIfAny();
     await loadLatestDigest();
     append(
       "system",
@@ -2099,120 +2304,20 @@ async function runDeletes(items) {
     return;
   }
   actionInFlight = true;
-  deleteAllBtn.disabled = true;
-  const total = clean.length;
-  const undoBatchId =
-    typeof crypto !== "undefined" && crypto.randomUUID
-      ? crypto.randomUUID()
-      : `del-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  const controller = startWorkingIndicator(deleteAllBtn, "Moving to Trash", {
-    mode: "delete",
-    mainLabel: "Deleting",
-  });
-  controller.setProgress({
-    stage: "Moving to Trash",
-    progress: {
-      phase: "delete",
-      current: 0,
-      total,
-      percent: 0,
-      label: "Moving to Trash",
-    },
-  });
-  syncSenderSelectionBar(cardsForVisibleTabs(allCards));
-
-  let done = 0;
-  let okCount = 0;
-  let failCount = 0;
-  let dryRun = false;
-  let undoneAvailable = false;
-  const startedAt = Date.now();
-
-  function deleteEtaSeconds(completed) {
-    if (completed <= 0) return null;
-    const elapsed = Math.max(0.001, (Date.now() - startedAt) / 1000);
-    const rate = completed / elapsed;
-    if (!(rate > 0) || completed >= total) return null;
-    return Math.round((total - completed) / rate);
-  }
-
   try {
-    for (let i = 0; i < clean.length; i += DELETE_CHUNK_SIZE) {
-      const chunk = clean.slice(i, i + DELETE_CHUNK_SIZE);
-      const inFlight = Math.min(i + 1, total);
-
-      controller.setProgress({
-        stage: "Moving to Trash",
-        progress: {
-          phase: "delete",
-          current: Math.max(done, inFlight),
-          total,
-          percent: Math.round((done / total) * 100),
-          label: "Moving to Trash",
-          etaSeconds: deleteEtaSeconds(done),
-        },
-      });
-
-      const result = await api("/api/mail/delete", {
-        method: "POST",
-        body: JSON.stringify({ items: chunk, undoBatchId }),
-      });
-
-      const okIds = new Set(
-        result.removedIds ||
-          (result.results || []).filter((r) => r.ok).map((r) => r.messageId),
-      );
-      const failed = (result.results || []).filter((r) => !r.ok);
-      okCount += okIds.size;
-      failCount += failed.length;
-      if (result.dryRun) dryRun = true;
-      if (result.undoneAvailable) undoneAvailable = true;
-
-      applyDeleteChunkToBoard(okIds, result);
-      done = Math.min(total, done + chunk.length);
-
-      controller.setProgress({
-        stage: "Moving to Trash",
-        progress: {
-          phase: "delete",
-          current: done,
-          total,
-          percent: Math.round((done / total) * 100),
-          label: "Moving to Trash",
-          etaSeconds: deleteEtaSeconds(done),
-        },
-      });
-    }
-
-    updateUndoButton(undoneAvailable);
-    const msg = dryRun
-      ? `Dry-run: simulated trash for ${okCount} of ${total} — Gmail unchanged.`
-      : okCount === total
-        ? `Moved ${okCount} message${okCount === 1 ? "" : "s"} to Trash (recoverable ~30 days).`
-        : `Moved ${okCount} of ${total} to Trash${failCount ? ` · ${failCount} failed` : ""}.`;
-    showToast(msg, dryRun ? "warn" : failCount ? "warn" : "ok");
-    append("system", msg);
-    if (failCount) {
-      const failMsg = `${failCount} delete${failCount === 1 ? "" : "s"} failed.`;
-      showToast(failMsg, "err");
-      append("error", failMsg);
-    }
+    const startRes = await api("/api/mail/delete-async", {
+      method: "POST",
+      body: JSON.stringify({ items: clean }),
+    });
+    const taskId = startRes.taskId;
+    if (!taskId) throw new Error("Missing taskId from server.");
+    await watchDeleteTask(taskId, clean.length);
   } catch (err) {
-    const msg = String(err.message || err);
-    showToast(
-      done > 0
-        ? `Delete stopped after ${okCount} of ${total}: ${msg}`
-        : msg,
-      "err",
-    );
-    append("error", msg);
-    if (undoneAvailable) updateUndoButton(true);
-  } finally {
-    // Clear in-flight before stop() re-renders so actions re-enable.
     actionInFlight = false;
-    controller.stop();
+    const msg = String(err.message || err);
+    showToast(msg, "err");
+    append("error", msg);
     updateDeleteAllButton();
-    syncSenderSelectionBar(cardsForVisibleTabs(allCards));
   }
 }
 
