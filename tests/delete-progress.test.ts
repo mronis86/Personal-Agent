@@ -99,7 +99,9 @@ describe("delete progress + undo batch merge", () => {
     const js = readFileSync(join(process.cwd(), "public/app.js"), "utf8");
     expect(js).toMatch(/\/api\/mail\/delete-async/);
     expect(js).toMatch(/\/api\/mail\/delete-job/);
+    expect(js).toMatch(/\/api\/jobs\/current/);
     expect(js).toMatch(/resumeDeleteJobIfAny/);
+    expect(js).toMatch(/resumeCurrentJobIfAny/);
     expect(js).toMatch(/Wait until delete finishes/);
     expect(js).toMatch(/Delete in progress/);
     expect(js).toMatch(/Wait for the current action to finish/);

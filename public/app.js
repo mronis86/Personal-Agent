@@ -37,6 +37,7 @@ const chatDrawer = document.getElementById("chat-drawer");
 const chatToggleBtn = document.getElementById("btn-chat-toggle");
 const chatCloseBtn = document.getElementById("btn-chat-close");
 const DELETE_JOB_STORAGE_KEY = "paDeleteTaskId";
+const JOB_ACK_KEY = "paJobAck";
 const DELETE_JOB_ACK_KEY = "paDeleteAck";
 
 let lastStatus = null;
@@ -74,6 +75,9 @@ let savedColumnsLookback =
   mailLookbackEl?.value ||
   "14";
 let actionInFlight = false;
+/** Task id the page is currently watching. The server owns the job itself. */
+let watchingJobId = null;
+let jobWatchActive = false;
 
 /** True while triage/digest/chat is working or a board write is in flight. */
 function isBoardBusy() {
@@ -173,7 +177,8 @@ function formatEta(seconds) {
 }
 
 function startWorkingIndicator(targetButton, initialStage, opts = {}) {
-  const startedAt = Date.now();
+  const startedAt =
+    Date.now() - Math.max(0, Number(opts.elapsedSeconds) || 0) * 1000;
   let dots = 0;
   const mode = opts.mode === "delete" ? "delete" : "work";
   const mainLabel = opts.mainLabel || (mode === "delete" ? "Deleting" : "Working");
@@ -303,31 +308,37 @@ function startWorkingIndicator(targetButton, initialStage, opts = {}) {
   };
 }
 
+function sleepMs(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function isMissingTaskError(err) {
+  return /task_not_found|unauthorized/i.test(String(err?.message || err));
+}
+
+/** Keep watching until the server job finishes. Hidden-tab timer delay is not a cancel. */
 async function waitForTask(taskId, controller, onDone) {
   const pollMs = 350;
-  const timeoutMs = Math.max(
-    60_000,
-    (lastStatus?.llmTimeoutMs ?? 180_000) * 3,
-  );
-  const startedAt = Date.now();
 
   while (true) {
-    if (Date.now() - startedAt > timeoutMs) {
-      throw new Error(
-        `Request timed out after ${Math.floor(timeoutMs / 1000)}s. Ollama on the lab can take a few minutes.`,
-      );
+    let t = null;
+    try {
+      t = await getJson(`/api/tasks/${encodeURIComponent(taskId)}`);
+    } catch (err) {
+      if (isMissingTaskError(err)) throw err;
+      // Brief disconnect or a throttled hidden tab: keep watching. Do not cancel.
+      await sleepMs(pollMs);
+      continue;
     }
-
-    const t = await getJson(`/api/tasks/${encodeURIComponent(taskId)}`);
     controller.setProgress(t);
 
     if (t.done) {
       if (t.error) throw new Error(String(t.error));
       onDone(t.result);
-      return;
+      return t;
     }
 
-    await new Promise((r) => setTimeout(r, pollMs));
+    await sleepMs(pollMs);
   }
 }
 
@@ -378,6 +389,7 @@ function applyBoardFromResult(result) {
 
 async function runAsyncTask({ button, startPath, startBody, onSuccess }) {
   const controller = startWorkingIndicator(button, "Working…");
+  jobWatchActive = true;
   try {
     // Start task first (should return quickly), then poll for stages+completion.
     const startRes = await api(startPath, {
@@ -387,15 +399,19 @@ async function runAsyncTask({ button, startPath, startBody, onSuccess }) {
 
     const taskId = startRes.taskId;
     if (!taskId) throw new Error("Missing taskId from server.");
+    watchingJobId = taskId;
 
     controller.setProgress({ stage: "Queued…", progress: { percent: 0, current: 0, total: 0, phase: "fetch" } });
     await waitForTask(taskId, controller, (result) => {
       applyBoardFromResult(result);
       onSuccess(result);
     });
+    ackJob(taskId);
   } catch (err) {
     append("error", String(err.message || err));
   } finally {
+    jobWatchActive = false;
+    watchingJobId = null;
     controller.stop();
   }
 }
@@ -803,21 +819,33 @@ function clearRememberedDeleteTask() {
   }
 }
 
-function ackDeleteTask(taskId) {
+function ackJob(taskId) {
   if (!taskId) return;
   try {
+    localStorage.setItem(JOB_ACK_KEY, taskId);
     sessionStorage.setItem(DELETE_JOB_ACK_KEY, taskId);
   } catch {
     // ignore
   }
 }
 
-function deleteTaskAcknowledged(taskId) {
+function ackDeleteTask(taskId) {
+  ackJob(taskId);
+}
+
+function jobAcknowledged(taskId) {
   try {
-    return sessionStorage.getItem(DELETE_JOB_ACK_KEY) === taskId;
+    return (
+      localStorage.getItem(JOB_ACK_KEY) === taskId ||
+      sessionStorage.getItem(DELETE_JOB_ACK_KEY) === taskId
+    );
   } catch {
     return false;
   }
+}
+
+function deleteTaskAcknowledged(taskId) {
+  return jobAcknowledged(taskId);
 }
 
 function applyDeleteProgress(task, controller) {
@@ -864,18 +892,18 @@ function showDeleteResult(result) {
 
 async function pollDeleteTask(taskId, controller, totalHint) {
   const pollMs = 200;
-  const total = Math.max(1, Number(totalHint) || 1);
-  const timeoutMs = Math.max(60_000, total * 15_000);
+  void totalHint;
 
-  const startedAt = Date.now();
   while (true) {
-    if (Date.now() - startedAt > timeoutMs) {
-      throw new Error(
-        "Delete is still running on the server. Reopen this page to watch progress.",
-      );
+    let t = null;
+    try {
+      t = await getJson(`/api/tasks/${encodeURIComponent(taskId)}`);
+    } catch (err) {
+      if (isMissingTaskError(err)) throw err;
+      // Hidden tab or a dropped poll is not a server cancel. Keep watching.
+      await sleepMs(pollMs);
+      continue;
     }
-
-    const t = await getJson(`/api/tasks/${encodeURIComponent(taskId)}`);
     applyDeleteProgress(t, controller);
 
     if (t.done) {
@@ -883,19 +911,22 @@ async function pollDeleteTask(taskId, controller, totalHint) {
       return t.result;
     }
 
-    await new Promise((r) => setTimeout(r, pollMs));
+    await sleepMs(pollMs);
   }
 }
 
-async function watchDeleteTask(taskId, totalHint, existingController) {
+async function watchDeleteTask(taskId, totalHint, existingController, elapsedSeconds) {
   actionInFlight = true;
   deleteAllBtn.disabled = true;
   rememberDeleteTask(taskId);
+  watchingJobId = taskId;
+  jobWatchActive = true;
   const controller =
     existingController ||
     startWorkingIndicator(deleteAllBtn, "Moving to Trash", {
       mode: "delete",
       mainLabel: "Deleting",
+      elapsedSeconds,
     });
   if (!existingController) {
     controller.setProgress({
@@ -924,65 +955,194 @@ async function watchDeleteTask(taskId, totalHint, existingController) {
     return null;
   } finally {
     actionInFlight = false;
+    jobWatchActive = false;
+    watchingJobId = null;
     controller.stop();
     updateDeleteAllButton();
     syncSenderSelectionBar(cardsForVisibleTabs(allCards));
   }
 }
 
-async function resumeDeleteJobIfAny() {
-  const job = await fetchDeleteJob();
-  let taskId = job?.taskId || null;
-  if (!taskId) {
-    try {
-      taskId = localStorage.getItem(DELETE_JOB_STORAGE_KEY);
-    } catch {
-      taskId = null;
-    }
+async function fetchCurrentJob() {
+  try {
+    const payload = await getJson("/api/jobs/current");
+    return payload?.job || null;
+  } catch {
+    return null;
   }
-  if (!taskId) return;
+}
 
-  let snapshot = job;
-  if (!snapshot || snapshot.taskId !== taskId) {
+function applyJobCards(job) {
+  if (!job) return;
+  if (job.kind === "delete") {
+    applyDeleteProgress(job, null);
+    return;
+  }
+  const incoming = Array.isArray(job.cards) ? job.cards : [];
+  if (!incoming.length) return;
+  if (job.kind === "load-more" && allCards.length) {
+    const byId = new Map(allCards.map((c) => [c.messageId, c]));
+    for (const c of incoming) {
+      if (c && c.messageId) byId.set(c.messageId, c);
+    }
+    applyServerCards([...byId.values()]);
+    return;
+  }
+  applyServerCards(incoming);
+}
+
+function jobButton(job) {
+  if (job?.kind === "delete") return deleteAllBtn;
+  if (job?.kind === "digest") return digestBtn;
+  if (job?.kind === "chat") return sendBtn;
+  if (job?.kind === "load-more" && btnLoadNextBatch) return btnLoadNextBatch;
+  return triageBtn;
+}
+
+async function watchMailboxJob(job) {
+  const button = jobButton(job);
+  const controller = startWorkingIndicator(button, job.stage || "Working…", {
+    elapsedSeconds: job.elapsedSeconds,
+  });
+  jobWatchActive = true;
+  watchingJobId = job.taskId;
+  controller.setProgress(job);
+  try {
+    await waitForTask(job.taskId, controller, (result) => {
+      applyBoardFromResult(result);
+      if (job.kind === "digest") {
+        if (result?.summary) renderDigestSummary(result.summary);
+        else void loadLatestDigest();
+      }
+      if (job.kind === "chat" && result?.reply) {
+        append("agent", result.reply);
+      }
+    });
+    ackJob(job.taskId);
+  } catch (err) {
+    append("error", String(err.message || err));
+  } finally {
+    jobWatchActive = false;
+    watchingJobId = null;
+    controller.stop();
+  }
+}
+
+async function applyFinishedJob(job) {
+  if (!job?.taskId) return;
+  if (job.error) {
+    if (!jobAcknowledged(job.taskId)) {
+      showToast(String(job.error), "err");
+      append("error", String(job.error));
+      ackJob(job.taskId);
+    }
+    if (job.kind === "delete") clearRememberedDeleteTask();
+    return;
+  }
+  if (job.kind === "delete") {
+    if (job.result && !jobAcknowledged(job.taskId)) {
+      showDeleteResult(job.result);
+      ackJob(job.taskId);
+    } else if (Array.isArray(job.result?.cards || job.cards)) {
+      applyServerCards(filterRemovedCards(job.result?.cards || job.cards));
+    }
+    clearRememberedDeleteTask();
+    return;
+  }
+  if (job.result) applyBoardFromResult(job.result);
+  else if (Array.isArray(job.cards)) applyServerCards(job.cards);
+  if (!jobAcknowledged(job.taskId) && job.kind === "digest" && job.result?.summary) {
+    renderDigestSummary(job.result.summary);
+  }
+  ackJob(job.taskId);
+}
+
+async function resumeCurrentJobIfAny() {
+  if (jobWatchActive) return;
+  let job = await fetchCurrentJob();
+  if (!job) {
+    const deleteJob = await fetchDeleteJob();
+    job = deleteJob;
+  }
+  if (!job?.taskId) {
     try {
-      snapshot = await getJson(`/api/tasks/${encodeURIComponent(taskId)}`);
+      const remembered = localStorage.getItem(DELETE_JOB_STORAGE_KEY);
+      if (remembered) {
+        job = await getJson(`/api/tasks/${encodeURIComponent(remembered)}`);
+      }
     } catch {
       clearRememberedDeleteTask();
       return;
     }
   }
+  if (!job?.taskId) return;
 
-  if (!snapshot.done) {
-    try {
+  applyJobCards(job);
+
+  if (!job.done) {
+    if (job.kind === "delete") {
       await watchDeleteTask(
-        taskId,
-        snapshot.progress?.total || snapshot.result?.total || 0,
+        job.taskId,
+        job.progress?.total || job.result?.total || 0,
+        null,
+        job.elapsedSeconds,
       );
+      return;
+    }
+    await watchMailboxJob(job);
+    return;
+  }
+
+  await applyFinishedJob(job);
+}
+
+async function resumeDeleteJobIfAny() {
+  await resumeCurrentJobIfAny();
+}
+
+async function catchUpCurrentJob() {
+  if (appSection.hidden) return;
+  if (jobWatchActive && watchingJobId) {
+    try {
+      const t = await getJson(`/api/tasks/${encodeURIComponent(watchingJobId)}`);
+      if (t?.kind === "delete") applyDeleteProgress(t, null);
+      else if (t) {
+        const indicator = workIndicator;
+        if (indicator && !indicator.hidden) {
+          // Refresh the bar from the server snapshot after a hidden tab.
+          if (t.stage) workStage.textContent = t.stage;
+        }
+        applyJobCards(t);
+      }
     } catch {
-      // Toast already shown; board reload is the recovery path.
+      // Watcher loop keeps retrying.
     }
     return;
   }
+  await resumeCurrentJobIfAny();
+}
 
-  if (snapshot.error) {
-    if (!deleteTaskAcknowledged(taskId)) {
-      showToast(String(snapshot.error), "err");
-      append("error", String(snapshot.error));
-      ackDeleteTask(taskId);
-    }
-    clearRememberedDeleteTask();
-    return;
+async function enterApp() {
+  loginSection.hidden = true;
+  appSection.hidden = false;
+  workIndicator.hidden = true;
+  setChatOpen(false);
+  await refreshStatus();
+  // Sender Search → all-time Days; Keep/Delete keeps / restores a day window.
+  if (boardView === "sender") {
+    applyLookbackForBoardView("sender");
+    ensureSenderSearchFetchLimit();
   }
-
-  if (snapshot.result && !deleteTaskAcknowledged(taskId)) {
-    showDeleteResult(snapshot.result);
-    ackDeleteTask(taskId);
-  } else if (Array.isArray(snapshot.result?.cards || snapshot.cards)) {
-    applyServerCards(
-      filterRemovedCards(snapshot.result?.cards || snapshot.cards),
-    );
-  }
-  clearRememberedDeleteTask();
+  syncBoardViewUi();
+  syncLoadNextButton();
+  await loadPersistedBoard();
+  await resumeCurrentJobIfAny();
+  await loadLatestDigest();
+  append(
+    "system",
+    "Unlocked. Triage loads a batch of headers (Emails, default 200). Load next continues the UID walk. Days is an optional first-window filter (empty = all-time; Sender Search defaults to all-time). Mailbox shows ≈ unread/total for selected tabs. Deletes stay Trash-only.",
+  );
+  void refreshMailboxStats();
 }
 
 loginForm.addEventListener("submit", async (e) => {
@@ -993,31 +1153,22 @@ loginForm.addEventListener("submit", async (e) => {
       method: "POST",
       body: JSON.stringify({ token: document.getElementById("token").value }),
     });
-    loginSection.hidden = true;
-    appSection.hidden = false;
-    workIndicator.hidden = true;
-    setChatOpen(false);
-    await refreshStatus();
-    // Sender Search → all-time Days; Keep/Delete keeps / restores a day window.
-    if (boardView === "sender") {
-      applyLookbackForBoardView("sender");
-      ensureSenderSearchFetchLimit();
-    }
-    syncBoardViewUi();
-    syncLoadNextButton();
-    await loadPersistedBoard();
-    await resumeDeleteJobIfAny();
-    await loadLatestDigest();
-    append(
-      "system",
-      "Unlocked. Triage loads a batch of headers (Emails, default 200). Load next continues the UID walk. Days is an optional first-window filter (empty = all-time; Sender Search defaults to all-time). Mailbox shows ≈ unread/total for selected tabs. Deletes stay Trash-only.",
-    );
-    void refreshMailboxStats();
+    await enterApp();
   } catch (err) {
     loginError.hidden = false;
     loginError.textContent = String(err.message || err);
   }
 });
+
+async function tryRestoreSession() {
+  try {
+    const res = await fetch("/api/status");
+    if (!res.ok) return;
+    await enterApp();
+  } catch {
+    // Stay on the login form.
+  }
+}
 
 chatToggleBtn.addEventListener("click", () => {
   setChatOpen(chatDrawer.hidden);
@@ -3141,3 +3292,13 @@ digestBtn.addEventListener("click", async () => {
 });
 
 syncScopeButtons();
+void tryRestoreSession();
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") void catchUpCurrentJob();
+});
+window.addEventListener("pageshow", () => {
+  void catchUpCurrentJob();
+});
+window.addEventListener("focus", () => {
+  void catchUpCurrentJob();
+});
