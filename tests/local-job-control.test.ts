@@ -182,7 +182,7 @@ describe("local job control window", () => {
       const { taskId } = (await startRes.json()) as { taskId: string };
 
       // Simulate a hidden-tab client that gave up polling. The job must continue.
-      await new Promise((r) => setTimeout(r, 220));
+      await new Promise((r) => setTimeout(r, 900));
       const mid = await fetch(`http://127.0.0.1:${port}/api/jobs/current`, {
         headers: { cookie },
       });
@@ -356,7 +356,42 @@ describe("local job control window", () => {
     expect(js).toMatch(/resumeCurrentJobIfAny/);
     expect(js).toMatch(/tryRestoreSession/);
     expect(js).toMatch(/visibilitychange/);
+    expect(js).toMatch(/restoreMailboxStatsCache/);
+    expect(js).toMatch(/Triage in progress/);
+    expect(js).toMatch(/Wait until triage finishes/);
+    expect(js).not.toMatch(/Loading next \$\{lim\}/);
     expect(js).not.toMatch(/Request timed out/);
     expect(js).not.toMatch(/Delete is still running on the server/);
+  });
+
+  it("keeps classified email counts during summarize so refresh is not 0/N", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "pa-job-summarize-"));
+    const config = fixtureConfig(dataDir);
+    const mail = createMailServices(config);
+    const seen: Array<{ phase?: string; current?: number; total?: number }> = [];
+    const triage = createTriageTools(
+      mail,
+      config,
+      delayLlm(createHeuristicLlm(), 40),
+    );
+    await triage.triageMailbox(
+      "gmail",
+      (update) => {
+        if (update && typeof update === "object") {
+          seen.push({
+            phase: update.phase,
+            current: update.current,
+            total: update.total,
+          });
+        }
+      },
+      { scope: "all" },
+    );
+    const summarize = seen.filter((row) => row.phase === "summarize");
+    expect(summarize.length).toBeGreaterThan(0);
+    for (const row of summarize) {
+      expect(row.total).toBeGreaterThan(0);
+      expect(row.current).toBe(row.total);
+    }
   });
 });

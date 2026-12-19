@@ -90,7 +90,7 @@ describe("server-side delete job", () => {
       expect(startBody.taskId).toBeTruthy();
 
       // Simulate a closed browser: do not poll the task. The job must continue.
-      await new Promise((r) => setTimeout(r, 90));
+      await new Promise((r) => setTimeout(r, 900));
       const midBoard = await fetch(`http://127.0.0.1:${port}/api/board`, {
         headers: { cookie },
       });
@@ -103,7 +103,7 @@ describe("server-side delete job", () => {
       expect(remainingSelected.length).toBeLessThan(selected.length);
       expect(remainingSelected.length).toBeGreaterThan(0);
 
-      const deadline = Date.now() + 4000;
+      const deadline = Date.now() + 8000;
       let doneJob: {
         done: boolean;
         progress?: { current: number; total: number; phase?: string };
@@ -200,7 +200,7 @@ describe("server-side delete job", () => {
       const { taskId } = (await startRes.json()) as { taskId: string };
 
       const seen = new Set<number>();
-      const deadline = Date.now() + 4000;
+      const deadline = Date.now() + 8000;
       let finished = false;
       while (Date.now() < deadline) {
         const taskRes = await fetch(
@@ -346,7 +346,7 @@ describe("server-side delete job", () => {
       const triageBody = (await triageDuringDelete.json()) as { error: string };
       expect(triageBody.error).toMatch(/delete job is running/i);
 
-      const deadline = Date.now() + 4000;
+      const deadline = Date.now() + 8000;
       while (Date.now() < deadline) {
         const jobRes = await fetch(
           `http://127.0.0.1:${port}/api/mail/delete-job`,

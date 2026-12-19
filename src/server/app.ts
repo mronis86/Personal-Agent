@@ -297,6 +297,11 @@ export function createAppServer(opts: {
 
     try {
       for (let i = payload.nextIndex; i < items.length; i++) {
+        // Fixture Trash is otherwise instant, which makes a mid-delete refresh
+        // impossible to observe. Live IMAP already takes long enough per UID.
+        if (config.MAIL_MODE === "fixture") {
+          await new Promise((r) => setTimeout(r, 400));
+        }
         const applied = await trashDeleteItems([items[i]!], undoBatchId);
         if (!applied.ok) {
           jobs.finish(taskId, { error: applied.error });

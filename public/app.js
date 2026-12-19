@@ -78,6 +78,9 @@ let actionInFlight = false;
 /** Task id the page is currently watching. The server owns the job itself. */
 let watchingJobId = null;
 let jobWatchActive = false;
+let activeJobKind = null;
+let activeJobController = null;
+const MAILBOX_STATS_STORAGE_KEY = "paMailboxStats";
 
 /** True while triage/digest/chat is working or a board write is in flight. */
 function isBoardBusy() {
@@ -236,10 +239,15 @@ function startWorkingIndicator(targetButton, initialStage, opts = {}) {
       workBarFill.style.width = `${percent}%`;
       workPct.textContent = `${percent}%`;
 
-      const current = Number(p.current ?? 0);
+      let current = Number(p.current ?? 0);
       const total = Number(p.total ?? 0);
       const groupCount = Number(p.groupCount ?? 0);
       const senderCount = Number(p.senderCount ?? 0);
+      // Summarize happens after every fetched email is classified. Never show
+      // 0/N just because the model batch index starts at 0.
+      if (p.phase === "summarize" && total > 0 && current <= 0) {
+        current = total;
+      }
       if (p.phase === "delete" && total > 0) {
         workCount.textContent = `Deleting ${current} of ${total}`;
       } else if (total > 0) {
@@ -260,6 +268,7 @@ function startWorkingIndicator(targetButton, initialStage, opts = {}) {
 
       if (p.etaSeconds == null) workEta.textContent = "";
       else workEta.textContent = formatEta(p.etaSeconds);
+      syncLoadNextButton();
 
       const incoming = Array.isArray(payload.cards)
         ? payload.cards
@@ -281,6 +290,7 @@ function startWorkingIndicator(targetButton, initialStage, opts = {}) {
         } else {
           renderBoard(incoming);
         }
+        syncLoadNextButton();
       }
     },
     stop() {
@@ -387,8 +397,23 @@ function applyBoardFromResult(result) {
   }
 }
 
+function kindFromStartPath(startPath, startBody) {
+  if (startPath === "/api/digest/run-async") return "digest";
+  if (startPath === "/api/chat-async") return "chat";
+  if (startBody?.accumulate) return "load-more";
+  return "triage";
+}
+
+async function ackFinishedCurrentJob() {
+  const job = await fetchCurrentJob();
+  if (job?.done && job.taskId) ackJob(job.taskId);
+}
+
 async function runAsyncTask({ button, startPath, startBody, onSuccess }) {
+  await ackFinishedCurrentJob();
+  activeJobKind = kindFromStartPath(startPath, startBody);
   const controller = startWorkingIndicator(button, "Working…");
+  activeJobController = controller;
   jobWatchActive = true;
   try {
     // Start task first (should return quickly), then poll for stages+completion.
@@ -412,6 +437,8 @@ async function runAsyncTask({ button, startPath, startBody, onSuccess }) {
   } finally {
     jobWatchActive = false;
     watchingJobId = null;
+    activeJobKind = null;
+    activeJobController = null;
     controller.stop();
   }
 }
@@ -567,8 +594,29 @@ function formatApproxCount(n, approximate) {
   return approximate ? `≈${rounded}` : String(rounded);
 }
 
+function persistMailboxStats(stats) {
+  if (!stats?.ok) return;
+  try {
+    localStorage.setItem(MAILBOX_STATS_STORAGE_KEY, JSON.stringify(stats));
+  } catch {
+    // Ignore quota / private-mode failures.
+  }
+}
+
+function restoreMailboxStatsCache() {
+  try {
+    const raw = localStorage.getItem(MAILBOX_STATS_STORAGE_KEY);
+    if (!raw) return;
+    const stats = JSON.parse(raw);
+    if (stats?.ok) renderMailboxStats(stats);
+  } catch {
+    // Stay on the default Mailbox line until the live stats request returns.
+  }
+}
+
 function renderMailboxStats(stats) {
   lastMailboxStats = stats && stats.ok ? stats : stats;
+  persistMailboxStats(stats);
   if (!mailboxStatsEl) return;
   if (!stats || !stats.ok) {
     mailboxStatsEl.textContent = stats?.error
@@ -819,10 +867,42 @@ function clearRememberedDeleteTask() {
   }
 }
 
+function readAckedJobs() {
+  const ids = new Set();
+  try {
+    const raw = localStorage.getItem(JOB_ACK_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const id of parsed) if (typeof id === "string") ids.add(id);
+      } else if (typeof parsed === "string") {
+        ids.add(parsed);
+      }
+    }
+  } catch {
+    try {
+      const legacy = localStorage.getItem(JOB_ACK_KEY);
+      if (legacy) ids.add(legacy);
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    const sessionId = sessionStorage.getItem(DELETE_JOB_ACK_KEY);
+    if (sessionId) ids.add(sessionId);
+  } catch {
+    // ignore
+  }
+  return ids;
+}
+
 function ackJob(taskId) {
   if (!taskId) return;
   try {
-    localStorage.setItem(JOB_ACK_KEY, taskId);
+    const ids = [...readAckedJobs(), taskId].filter(
+      (id, i, all) => all.indexOf(id) === i,
+    );
+    localStorage.setItem(JOB_ACK_KEY, JSON.stringify(ids.slice(-20)));
     sessionStorage.setItem(DELETE_JOB_ACK_KEY, taskId);
   } catch {
     // ignore
@@ -834,14 +914,7 @@ function ackDeleteTask(taskId) {
 }
 
 function jobAcknowledged(taskId) {
-  try {
-    return (
-      localStorage.getItem(JOB_ACK_KEY) === taskId ||
-      sessionStorage.getItem(DELETE_JOB_ACK_KEY) === taskId
-    );
-  } catch {
-    return false;
-  }
+  return readAckedJobs().has(taskId);
 }
 
 function deleteTaskAcknowledged(taskId) {
@@ -921,6 +994,7 @@ async function watchDeleteTask(taskId, totalHint, existingController, elapsedSec
   rememberDeleteTask(taskId);
   watchingJobId = taskId;
   jobWatchActive = true;
+  activeJobKind = "delete";
   const controller =
     existingController ||
     startWorkingIndicator(deleteAllBtn, "Moving to Trash", {
@@ -928,6 +1002,7 @@ async function watchDeleteTask(taskId, totalHint, existingController, elapsedSec
       mainLabel: "Deleting",
       elapsedSeconds,
     });
+  activeJobController = controller;
   if (!existingController) {
     controller.setProgress({
       stage: "Moving to Trash",
@@ -957,6 +1032,8 @@ async function watchDeleteTask(taskId, totalHint, existingController, elapsedSec
     actionInFlight = false;
     jobWatchActive = false;
     watchingJobId = null;
+    activeJobKind = null;
+    activeJobController = null;
     controller.stop();
     updateDeleteAllButton();
     syncSenderSelectionBar(cardsForVisibleTabs(allCards));
@@ -1001,9 +1078,11 @@ function jobButton(job) {
 
 async function watchMailboxJob(job) {
   const button = jobButton(job);
+  activeJobKind = job.kind || "triage";
   const controller = startWorkingIndicator(button, job.stage || "Working…", {
     elapsedSeconds: job.elapsedSeconds,
   });
+  activeJobController = controller;
   jobWatchActive = true;
   watchingJobId = job.taskId;
   controller.setProgress(job);
@@ -1024,6 +1103,8 @@ async function watchMailboxJob(job) {
   } finally {
     jobWatchActive = false;
     watchingJobId = null;
+    activeJobKind = null;
+    activeJobController = null;
     controller.stop();
   }
 }
@@ -1105,15 +1186,12 @@ async function catchUpCurrentJob() {
   if (jobWatchActive && watchingJobId) {
     try {
       const t = await getJson(`/api/tasks/${encodeURIComponent(watchingJobId)}`);
-      if (t?.kind === "delete") applyDeleteProgress(t, null);
+      if (t?.kind === "delete") applyDeleteProgress(t, activeJobController);
       else if (t) {
-        const indicator = workIndicator;
-        if (indicator && !indicator.hidden) {
-          // Refresh the bar from the server snapshot after a hidden tab.
-          if (t.stage) workStage.textContent = t.stage;
-        }
-        applyJobCards(t);
+        if (activeJobController) activeJobController.setProgress(t);
+        else applyJobCards(t);
       }
+      if (!lastMailboxStats?.ok) void refreshMailboxStats();
     } catch {
       // Watcher loop keeps retrying.
     }
@@ -1134,9 +1212,14 @@ async function enterApp() {
     ensureSenderSearchFetchLimit();
   }
   syncBoardViewUi();
+  restoreMailboxStatsCache();
   syncLoadNextButton();
   await loadPersistedBoard();
+  // Restore mailbox counts before waiting on a resumed job. Resume watches
+  // until the server finishes, so stats must not wait until then.
+  const statsRefresh = refreshMailboxStats();
   await resumeCurrentJobIfAny();
+  await statsRefresh;
   await loadLatestDigest();
   append(
     "system",
@@ -1970,32 +2053,45 @@ function syncLoadNextButton() {
   const canLoad = moreAvailable && !busy;
   const exhausted =
     !moreAvailable && (boardN > 0 || fetchOffset > 0) && !busy;
-  const showBatch =
-    boardN > 0 || fetchOffset > 0 || fetchBeforeUid || moreAvailable;
-  const deleting = busy && workIndicator.classList.contains("is-delete");
+  const deleting =
+    busy &&
+    (activeJobKind === "delete" ||
+      workIndicator.classList.contains("is-delete"));
+  const loadMoreRunning = busy && activeJobKind === "load-more";
+  const busyWaitTitle = deleting
+    ? "Wait until delete finishes"
+    : loadMoreRunning
+      ? "Wait until Load more finishes"
+      : activeJobKind === "digest"
+        ? "Wait until digest finishes"
+        : activeJobKind === "chat"
+          ? "Wait until chat finishes"
+          : "Wait until triage finishes";
   const title = busy
-    ? deleting
-      ? "Wait until delete finishes"
-      : "Loading… wait until the current fetch finishes"
+    ? busyWaitTitle
     : moreAvailable
       ? `Load more · next ${lim} (newest not on board, then older UID walk)`
       : exhausted
         ? "No more matching messages in the selected tabs — mailbox walk is empty"
         : "Run Triage first, then Load more to continue the cleanup walk";
   const label = busy
-    ? deleting
-      ? "Wait…"
-      : "Loading…"
+    ? "Wait…"
     : moreAvailable
       ? `Load more · ${lim}`
       : exhausted
         ? "No more in selected tabs"
         : "Load more";
   let statusText = `Emails ${lim} (raise up to 500). Triage loads one batch; Days is an optional first-window filter (empty = all-time). Load more fills newest not on board, then older by UID.`;
-  if (busy && showBatch) {
+  if (busy) {
     statusText = deleting
       ? `Delete in progress · on board ${boardN}`
-      : `Loading next ${lim}… · Loaded ${loadedN}${ofUnread} · on board ${boardN}`;
+      : loadMoreRunning
+        ? `Load more in progress · Loaded ${loadedN}${ofUnread} · on board ${boardN}`
+        : activeJobKind === "digest"
+          ? `Digest in progress · on board ${boardN}`
+          : activeJobKind === "chat"
+            ? `Chat in progress · on board ${boardN}`
+            : `Triage in progress · on board ${boardN}`;
   } else if (exhausted) {
     statusText = `Loaded ${loadedN}${ofUnread} · on board ${boardN} · no more matching UIDs in selected tabs`;
   } else if (boardN || fetchOffset > 0 || fetchBeforeUid || moreAvailable) {
@@ -2459,6 +2555,7 @@ function applyDeleteChunkToBoard(okIds, result) {
 
 async function runDeletes(items) {
   if (!items.length || actionInFlight) return;
+  await ackFinishedCurrentJob();
   const clean = items.filter((it) => isMailMessageId(it.messageId));
   if (!clean.length) {
     showToast(
@@ -2469,10 +2566,12 @@ async function runDeletes(items) {
   }
   actionInFlight = true;
   deleteAllBtn.disabled = true;
+  activeJobKind = "delete";
   const controller = startWorkingIndicator(deleteAllBtn, "Moving to Trash", {
     mode: "delete",
     mainLabel: "Deleting",
   });
+  activeJobController = controller;
   controller.setProgress({
     stage: "Moving to Trash",
     progress: {
@@ -2493,6 +2592,8 @@ async function runDeletes(items) {
     await watchDeleteTask(taskId, clean.length, controller);
   } catch (err) {
     actionInFlight = false;
+    activeJobKind = null;
+    activeJobController = null;
     controller.stop();
     const msg = String(err.message || err);
     showToast(msg, "err");
