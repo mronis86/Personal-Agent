@@ -993,7 +993,9 @@ export function createTriageTools(
       emit(onStage, {
         label: `Summarizing with model (${llmTargets.length}/${total} ambiguous; ${finalGroupStats.groupCount} groups)…`,
         phase: "summarize",
-        current: 0,
+        // Classification is done; keep the email count at total so a refresh
+        // does not paint "0/N emails" while the model is still summarizing.
+        current: total,
         total,
         percent: 72,
         etaSeconds: summarizeEtaGuess,
@@ -1065,7 +1067,7 @@ export function createTriageTools(
         emit(onStage, {
           label: `Summarizing with model (batch ${batchIndex + 1}/${batchCount}, ${llmTargets.length} ambiguous)…`,
           phase: "summarize",
-          current: Math.min(total, start + chunk.length),
+          current: total,
           total,
           percent: Math.min(
             95,

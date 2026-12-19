@@ -17,6 +17,11 @@ import type { MailActions } from "../mail/actions.js";
 import { runOutlookInteractiveLogin } from "../mail/outlook-web.js";
 import { extractToken, timingSafeEqualStr } from "./auth.js";
 import { log } from "../logger.js";
+import {
+  createJobStore,
+  type DeleteItem,
+  type JobKind,
+} from "./jobs.js";
 
 const root = join(fileURLToPath(new URL(".", import.meta.url)), "../..");
 const publicDir = join(root, "public");
@@ -98,44 +103,9 @@ export function createAppServer(opts: {
   actions: MailActions;
 }) {
   const { config, mail, triage, digest, actions } = opts;
+  const jobs = createJobStore(config.stateDir);
 
-  type TaskProgress = {
-    label: string;
-    phase: string;
-    current: number;
-    total: number;
-    percent: number;
-    etaSeconds?: number | null;
-    cards?: unknown[];
-    groupCount?: number;
-    senderCount?: number;
-    removedIds?: string[];
-  };
-
-  type TaskState = {
-    startedAt: number;
-    updatedAt: number;
-    stage: string;
-    done: boolean;
-    kind?: "delete";
-    progress?: TaskProgress;
-    cards?: unknown[];
-    result?: unknown;
-    error?: string;
-  };
-
-  type DeleteItem = {
-    messageId: string;
-    sender: string;
-    subject?: string;
-    originalCategory?: string;
-    originalAction?: string;
-  };
-
-  const tasks = new Map<string, TaskState>();
   let lastConnectionTest: Record<string, unknown> | null = null;
-  let latestDeleteTaskId: string | null = null;
-  let deleteJobRunning = false;
 
   /** After a successful live IMAP fetch/triage, stop nagging "not tested". */
   function noteLiveFetchSuccess(fetchedCount: number) {
@@ -148,46 +118,71 @@ export function createAppServer(opts: {
     };
   }
 
-  function getElapsedSeconds(task: TaskState): number {
-    return Math.max(0, Math.floor((Date.now() - task.startedAt) / 1000));
+  function applyProgress(taskId: string, update: unknown) {
+    jobs.applyProgress(taskId, update);
   }
 
-  function applyProgress(taskId: string, update: unknown) {
-    const t = tasks.get(taskId);
-    if (!t || t.done) return;
+  function refuseIfBusy(
+    res: ServerResponse,
+    message: string,
+  ): boolean {
+    if (!jobs.hasRunning()) return false;
+    sendJson(res, 409, { error: message });
+    return true;
+  }
 
-    if (typeof update === "string") {
-      t.stage = update;
-      t.updatedAt = Date.now();
-      return;
+  function startAsyncJob(
+    kind: JobKind,
+    stage: string,
+  ): string {
+    const taskId = randomUUID();
+    const startedAt = Date.now();
+    jobs.create(taskId, {
+      startedAt,
+      stage,
+      done: false,
+      kind,
+    });
+    return taskId;
+  }
+
+  function boardCardsForClient(): {
+    board: ReturnType<typeof triage.getLatestBoard>;
+    cards: unknown[];
+  } {
+    const board = triage.getLatestBoard();
+    const saved = Array.isArray(board?.cards) ? [...board.cards] : [];
+    const current = jobs.getCurrent();
+    if (!current || current.task.done) {
+      return { board, cards: saved };
     }
-
-    if (!update || typeof update !== "object") return;
-    const u = update as Partial<TaskProgress> & { label?: string };
-    const label = typeof u.label === "string" ? u.label : t.stage;
-    t.stage = label;
-    t.progress = {
-      label,
-      phase: typeof u.phase === "string" ? u.phase : t.progress?.phase || "fetch",
-      current: Number(u.current ?? t.progress?.current ?? 0),
-      total: Number(u.total ?? t.progress?.total ?? 0),
-      percent: Math.max(0, Math.min(100, Number(u.percent ?? t.progress?.percent ?? 0))),
-      etaSeconds: u.etaSeconds === undefined ? t.progress?.etaSeconds ?? null : u.etaSeconds,
-      cards: Array.isArray(u.cards) ? u.cards : t.progress?.cards,
-      groupCount:
-        typeof u.groupCount === "number"
-          ? u.groupCount
-          : t.progress?.groupCount,
-      senderCount:
-        typeof u.senderCount === "number"
-          ? u.senderCount
-          : t.progress?.senderCount,
-      removedIds: Array.isArray(u.removedIds)
-        ? u.removedIds.filter((id): id is string => typeof id === "string")
-        : t.progress?.removedIds,
-    };
-    if (Array.isArray(u.cards)) t.cards = u.cards;
-    t.updatedAt = Date.now();
+    const jobCards = Array.isArray(current.task.cards) ? current.task.cards : [];
+    if (current.task.kind === "delete") {
+      const removed = new Set(current.task.progress?.removedIds || []);
+      return {
+        board,
+        cards: saved.filter(
+          (c) => !removed.has((c as { messageId?: string }).messageId || ""),
+        ),
+      };
+    }
+    if (current.task.kind === "load-more" && jobCards.length) {
+      const byId = new Map(
+        saved.map((c) => [(c as { messageId: string }).messageId, c]),
+      );
+      for (const card of jobCards) {
+        const id = (card as { messageId?: string }).messageId;
+        if (id) byId.set(id, card as (typeof saved)[number]);
+      }
+      return { board, cards: [...byId.values()] };
+    }
+    if (
+      (current.task.kind === "triage" || current.task.kind === "digest") &&
+      jobCards.length
+    ) {
+      return { board, cards: jobCards };
+    }
+    return { board, cards: saved };
   }
 
   function requireAuth(
@@ -279,27 +274,99 @@ export function createAppServer(opts: {
     };
   }
 
-  function hasRunningTask(exceptKind?: "delete"): boolean {
-    for (const task of tasks.values()) {
-      if (task.done) continue;
-      if (exceptKind && task.kind === exceptKind) continue;
-      return true;
-    }
-    return false;
+  function serializeCurrentJob() {
+    const current = jobs.getCurrent();
+    if (!current) return null;
+    return jobs.serialize(current.taskId, current.task);
   }
 
-  function serializeTask(taskId: string, task: TaskState) {
-    return {
-      taskId,
-      stage: task.stage,
-      elapsedSeconds: getElapsedSeconds(task),
-      done: task.done,
-      kind: task.kind,
-      progress: task.progress,
-      cards: task.cards,
-      result: task.result,
-      error: task.error,
-    };
+  async function runDeleteJob(taskId: string) {
+    const task = jobs.get(taskId);
+    const payload = task?.deletePayload;
+    if (!task || !payload) return;
+
+    const items = payload.items;
+    const undoBatchId = payload.undoBatchId;
+    const total = items.length;
+    const startedAt = task.startedAt;
+    const allResults = [...payload.results];
+    const removedIds = [...payload.removedIds];
+    let dryRun = payload.dryRun || Boolean(config.WRITE_DRY_RUN);
+    let undoneAvailable = payload.undoneAvailable;
+    let cards: unknown[] = triage.getLatestBoard()?.cards ?? [];
+
+    try {
+      for (let i = payload.nextIndex; i < items.length; i++) {
+        // Fixture Trash is otherwise instant, which makes a mid-delete refresh
+        // impossible to observe. Live IMAP already takes long enough per UID.
+        if (config.MAIL_MODE === "fixture") {
+          await new Promise((r) => setTimeout(r, 400));
+        }
+        const applied = await trashDeleteItems([items[i]!], undoBatchId);
+        if (!applied.ok) {
+          jobs.finish(taskId, { error: applied.error });
+          return;
+        }
+
+        allResults.push(...applied.results);
+        for (const id of applied.removedIds) {
+          if (!removedIds.includes(id)) removedIds.push(id);
+        }
+        if (applied.dryRun) dryRun = true;
+        if (applied.undoneAvailable) undoneAvailable = true;
+        cards = applied.cards;
+
+        const processed = i + 1;
+        const elapsed = Math.max(0.001, (Date.now() - startedAt) / 1000);
+        const rate = processed / elapsed;
+        jobs.updateDeletePayload(taskId, {
+          nextIndex: processed,
+          results: [...allResults],
+          removedIds: [...removedIds],
+          dryRun,
+          undoneAvailable,
+        });
+        applyProgress(taskId, {
+          label: "Moving to Trash",
+          phase: "delete",
+          current: processed,
+          total,
+          percent: Math.round((processed / total) * 100),
+          etaSeconds:
+            processed < total && rate > 0
+              ? Math.round((total - processed) / rate)
+              : null,
+          removedIds: [...removedIds],
+          cards,
+        });
+      }
+
+      const failCount = allResults.filter((r) => !r.ok).length;
+      jobs.finish(taskId, {
+        stage: "Moving to Trash",
+        cards,
+        result: {
+          ok: true,
+          dryRun,
+          results: allResults,
+          undoneAvailable,
+          undoBatchId,
+          cards,
+          removedIds,
+          okCount: removedIds.length,
+          failCount,
+          total,
+        },
+      });
+    } catch (err) {
+      jobs.finish(taskId, { error: String(err) });
+    }
+  }
+
+  const resumableDeletes = jobs.markInterruptedUnfinished();
+  for (const job of resumableDeletes) {
+    log.info("resuming delete job after restart", { taskId: job.taskId });
+    void runDeleteJob(job.taskId);
   }
 
   const server = createServer(async (req, res) => {
@@ -433,27 +500,27 @@ export function createAppServer(opts: {
           return;
         }
 
+        if (req.method === "GET" && path === "/api/jobs/current") {
+          sendJson(res, 200, { job: serializeCurrentJob() });
+          return;
+        }
+
         if (req.method === "GET" && path.startsWith("/api/tasks/")) {
           const taskId = path.slice("/api/tasks/".length);
-          const task = tasks.get(taskId);
+          const task = jobs.get(taskId);
           if (!task) {
             sendJson(res, 404, { error: "task_not_found" });
             return;
           }
-          const elapsedSeconds = getElapsedSeconds(task);
-          // Basic cleanup: finished tasks older than ~30 minutes are removed.
-          if (task.done && Date.now() - task.updatedAt > 30 * 60 * 1000) {
-            tasks.delete(taskId);
-          }
-          sendJson(res, 200, {
-            ...serializeTask(taskId, task),
-            elapsedSeconds,
-          });
+          // Finished tasks older than ~30 minutes are removed. Running jobs stay.
+          jobs.dropExpiredFinished(taskId);
+          const still = jobs.get(taskId) ?? task;
+          sendJson(res, 200, jobs.serialize(taskId, still));
           return;
         }
 
         if (req.method === "GET" && path === "/api/board") {
-          const board = triage.getLatestBoard();
+          const { board, cards } = boardCardsForClient();
           sendJson(res, 200, {
             ...(board || {
               cards: [],
@@ -462,6 +529,11 @@ export function createAppServer(opts: {
               mailMode: config.MAIL_MODE,
               fixtureSetVersion: null,
             }),
+            cards,
+            fetchedCount:
+              typeof board?.fetchedCount === "number"
+                ? Math.max(board.fetchedCount, cards.length)
+                : cards.length,
             allowWriteActions: config.ALLOW_WRITE_ACTIONS,
             writeDryRun: config.WRITE_DRY_RUN,
             undoAvailable: Boolean(actions.getUndoBatch()?.items?.length),
@@ -513,17 +585,14 @@ export function createAppServer(opts: {
         }
 
         if (req.method === "GET" && path === "/api/mail/delete-job") {
-          if (!latestDeleteTaskId) {
+          const latest = jobs.getLatestDelete();
+          if (!latest) {
             sendJson(res, 200, { job: null });
             return;
           }
-          const task = tasks.get(latestDeleteTaskId);
-          if (!task) {
-            latestDeleteTaskId = null;
-            sendJson(res, 200, { job: null });
-            return;
-          }
-          sendJson(res, 200, { job: serializeTask(latestDeleteTaskId, task) });
+          sendJson(res, 200, {
+            job: jobs.serialize(latest.taskId, latest.task),
+          });
           return;
         }
 
@@ -603,15 +672,15 @@ export function createAppServer(opts: {
             return;
           }
 
-          if (deleteJobRunning) {
+          if (jobs.isDeleteRunning()) {
             sendJson(res, 409, {
               error: "A delete job is already running.",
-              taskId: latestDeleteTaskId,
+              taskId: jobs.getLatestDelete()?.taskId ?? null,
             });
             return;
           }
 
-          if (hasRunningTask("delete")) {
+          if (jobs.hasRunning()) {
             sendJson(res, 409, {
               error: "Wait for triage/sort to finish before deleting.",
             });
@@ -625,9 +694,8 @@ export function createAppServer(opts: {
               ? body.undoBatchId
               : randomUUID();
           const total = items.length;
-          tasks.set(taskId, {
+          jobs.create(taskId, {
             startedAt,
-            updatedAt: startedAt,
             stage: "Moving to Trash",
             done: false,
             kind: "delete",
@@ -640,86 +708,19 @@ export function createAppServer(opts: {
               etaSeconds: null,
               removedIds: [],
             },
+            deletePayload: {
+              items,
+              undoBatchId,
+              nextIndex: 0,
+              results: [],
+              removedIds: [],
+              dryRun: Boolean(config.WRITE_DRY_RUN),
+              undoneAvailable: false,
+            },
           });
-          latestDeleteTaskId = taskId;
-          deleteJobRunning = true;
 
           // Detached from the HTTP request: closing the browser does not stop Trash moves.
-          void (async () => {
-            const allResults: Array<{ ok: boolean; messageId: string }> = [];
-            const removedIds: string[] = [];
-            let dryRun = Boolean(config.WRITE_DRY_RUN);
-            let undoneAvailable = false;
-            let cards: unknown[] = triage.getLatestBoard()?.cards ?? [];
-            try {
-              for (let i = 0; i < items.length; i++) {
-                const applied = await trashDeleteItems(
-                  [items[i]!],
-                  undoBatchId,
-                );
-                if (!applied.ok) {
-                  const t = tasks.get(taskId);
-                  if (!t) return;
-                  t.done = true;
-                  t.error = applied.error;
-                  t.updatedAt = Date.now();
-                  return;
-                }
-
-                allResults.push(...applied.results);
-                for (const id of applied.removedIds) {
-                  if (!removedIds.includes(id)) removedIds.push(id);
-                }
-                if (applied.dryRun) dryRun = true;
-                if (applied.undoneAvailable) undoneAvailable = true;
-                cards = applied.cards;
-
-                const processed = i + 1;
-                const elapsed = Math.max(0.001, (Date.now() - startedAt) / 1000);
-                const rate = processed / elapsed;
-                applyProgress(taskId, {
-                  label: "Moving to Trash",
-                  phase: "delete",
-                  current: processed,
-                  total,
-                  percent: Math.round((processed / total) * 100),
-                  etaSeconds:
-                    processed < total && rate > 0
-                      ? Math.round((total - processed) / rate)
-                      : null,
-                  removedIds: [...removedIds],
-                });
-              }
-
-              const failCount = allResults.filter((r) => !r.ok).length;
-              const t = tasks.get(taskId);
-              if (!t) return;
-              t.done = true;
-              t.stage = "Moving to Trash";
-              t.cards = cards;
-              t.result = {
-                ok: true,
-                dryRun,
-                results: allResults,
-                undoneAvailable,
-                undoBatchId,
-                cards,
-                removedIds,
-                okCount: removedIds.length,
-                failCount,
-                total,
-              };
-              t.updatedAt = Date.now();
-            } catch (err) {
-              const t = tasks.get(taskId);
-              if (!t) return;
-              t.done = true;
-              t.error = String(err);
-              t.updatedAt = Date.now();
-            } finally {
-              deleteJobRunning = false;
-            }
-          })();
+          void runDeleteJob(taskId);
 
           sendJson(res, 200, { taskId });
           return;
@@ -757,14 +758,17 @@ export function createAppServer(opts: {
             return;
           }
 
-          const taskId = randomUUID();
-          const startedAt = Date.now();
-          tasks.set(taskId, {
-            startedAt,
-            updatedAt: startedAt,
-            stage: "Queued…",
-            done: false,
-          });
+          if (jobs.isDeleteRunning()) {
+            sendJson(res, 409, {
+              error: "A delete job is running. Wait until it finishes.",
+            });
+            return;
+          }
+          if (refuseIfBusy(res, "Wait for the current action to finish.")) {
+            return;
+          }
+
+          const taskId = startAsyncJob("chat", "Queued…");
 
           void (async () => {
             try {
@@ -778,18 +782,12 @@ export function createAppServer(opts: {
               const chatResult = await triage.chat(body.message!.trim(), (s) =>
                 applyProgress(taskId, s),
               );
-              const t = tasks.get(taskId);
-              if (!t) return;
-              t.done = true;
-              t.result = chatResult;
-              if (chatResult.cards) t.cards = chatResult.cards;
-              t.updatedAt = Date.now();
+              jobs.finish(taskId, {
+                result: chatResult,
+                cards: chatResult.cards,
+              });
             } catch (err) {
-              const t = tasks.get(taskId);
-              if (!t) return;
-              t.done = true;
-              t.error = String(err);
-              t.updatedAt = Date.now();
+              jobs.finish(taskId, { error: String(err) });
             }
           })();
 
@@ -921,10 +919,13 @@ export function createAppServer(opts: {
             accumulate?: boolean;
             excludeMessageIds?: string[];
           };
-          if (deleteJobRunning) {
+          if (jobs.isDeleteRunning()) {
             sendJson(res, 409, {
               error: "A delete job is running. Wait until it finishes.",
             });
+            return;
+          }
+          if (refuseIfBusy(res, "Wait for the current action to finish.")) {
             return;
           }
           const result = await triage.triageMailbox(body.mailbox ?? "gmail", undefined, {
@@ -967,21 +968,18 @@ export function createAppServer(opts: {
             excludeMessageIds?: string[];
           };
 
-          if (deleteJobRunning) {
+          if (jobs.isDeleteRunning()) {
             sendJson(res, 409, {
               error: "A delete job is running. Wait until it finishes.",
             });
             return;
           }
+          if (refuseIfBusy(res, "Wait for the current action to finish.")) {
+            return;
+          }
 
-          const taskId = randomUUID();
-          const startedAt = Date.now();
-          tasks.set(taskId, {
-            startedAt,
-            updatedAt: startedAt,
-            stage: "Queued…",
-            done: false,
-          });
+          const kind: JobKind = body.accumulate ? "load-more" : "triage";
+          const taskId = startAsyncJob(kind, "Queued…");
 
           void (async () => {
             try {
@@ -1009,18 +1007,12 @@ export function createAppServer(opts: {
               noteLiveFetchSuccess(
                 result.fetchedCount ?? result.cards?.length ?? 0,
               );
-              const t = tasks.get(taskId);
-              if (!t) return;
-              t.done = true;
-              t.result = result;
-              t.cards = result.cards;
-              t.updatedAt = Date.now();
+              jobs.finish(taskId, {
+                result,
+                cards: result.cards,
+              });
             } catch (err) {
-              const t = tasks.get(taskId);
-              if (!t) return;
-              t.done = true;
-              t.error = String(err);
-              t.updatedAt = Date.now();
+              jobs.finish(taskId, { error: String(err) });
             }
           })();
 
@@ -1036,10 +1028,13 @@ export function createAppServer(opts: {
         }
 
         if (req.method === "POST" && path === "/api/digest/run") {
-          if (deleteJobRunning) {
+          if (jobs.isDeleteRunning()) {
             sendJson(res, 409, {
               error: "A delete job is running. Wait until it finishes.",
             });
+            return;
+          }
+          if (refuseIfBusy(res, "Wait for the current action to finish.")) {
             return;
           }
           const out = await digest.runNow();
@@ -1058,20 +1053,16 @@ export function createAppServer(opts: {
         }
 
         if (req.method === "POST" && path === "/api/digest/run-async") {
-          if (deleteJobRunning) {
+          if (jobs.isDeleteRunning()) {
             sendJson(res, 409, {
               error: "A delete job is running. Wait until it finishes.",
             });
             return;
           }
-          const taskId = randomUUID();
-          const startedAt = Date.now();
-          tasks.set(taskId, {
-            startedAt,
-            updatedAt: startedAt,
-            stage: "Queued…",
-            done: false,
-          });
+          if (refuseIfBusy(res, "Wait for the current action to finish.")) {
+            return;
+          }
+          const taskId = startAsyncJob("digest", "Queued…");
 
           void (async () => {
             try {
@@ -1088,23 +1079,17 @@ export function createAppServer(opts: {
               noteLiveFetchSuccess(
                 out.summary?.fetchedCount ?? cards.length,
               );
-              const t = tasks.get(taskId);
-              if (!t) return;
-              t.done = true;
-              t.result = {
-                ok: true,
-                digest: out.text,
-                summary: out.summary,
+              jobs.finish(taskId, {
+                result: {
+                  ok: true,
+                  digest: out.text,
+                  summary: out.summary,
+                  cards,
+                },
                 cards,
-              };
-              t.cards = cards;
-              t.updatedAt = Date.now();
+              });
             } catch (err) {
-              const t = tasks.get(taskId);
-              if (!t) return;
-              t.done = true;
-              t.error = String(err);
-              t.updatedAt = Date.now();
+              jobs.finish(taskId, { error: String(err) });
             }
           })();
 
